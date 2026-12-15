@@ -1,0 +1,64 @@
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import { Artifact, type HeadMethod } from "./runtime.ts";
+import { checkContext, rejected } from "./common.ts";
+import { mark, stone } from "./lifecycle.ts";
+import type { Pin, Sql, StorageAdapter } from "./ports.ts";
+import type { CallerContext, HeadOptions, Outcome } from "./types.ts";
+
+export function cloudflareStorage(ctx: DurableObjectState, registry: StorageAdapter["registry"]): StorageAdapter {
+  return {
+    sql: ctx.storage.sql as unknown as Sql,
+    exclusive: (step) => ctx.blockConcurrencyWhile(step),
+    atomic: (step) => ctx.storage.transactionSync(step),
+    flush: () => ctx.storage.sync(),
+    deleteAll: () => ctx.storage.deleteAll(),
+    registry,
+  };
+}
+
+interface Env {
+  ARTIFACTS: DurableObjectNamespace<HeadObject>;
+}
+export class HeadObject extends DurableObject<Env> {
+  private store: StorageAdapter;
+  private artifact: Artifact;
+  constructor(ctx: DurableObjectState, env: Env, options: HeadOptions = {}) {
+    super(ctx, env);
+    this.store = cloudflareStorage(ctx, (id) => env.ARTIFACTS.getByName("tombstone:" + id));
+    this.artifact = new Artifact(this.store, {
+      now: Date.now,
+      seed: () => crypto.randomUUID(),
+      ...options,
+      retain: (task) => ctx.waitUntil(task),
+    });
+  }
+  async call(ctx: CallerContext, method: HeadMethod, input: unknown): Promise<Outcome<unknown>> {
+    return this.artifact.call(ctx, method, input, (source, m, i) =>
+      this.env.ARTIFACTS.getByName("artifact:" + source.artifact).call(source, m, i),
+    );
+  }
+  async markTombstone(pin: Pin) {
+    return mark(this.store, pin);
+  }
+  async tombstonePin() {
+    return stone(this.store);
+  }
+}
+export class HeadService extends WorkerEntrypoint<Env> {
+  async call(ctx: CallerContext, method: HeadMethod, input: any = {}): Promise<Outcome<unknown>> {
+    try {
+      const now = Date.now();
+      const defect = checkContext(ctx, now) ?? (method === "fork" ? checkContext(input?.target, now) : undefined);
+      if (defect) return defect;
+      const id = method === "fork" ? input.target.artifact : ctx.artifact;
+      return await this.env.ARTIFACTS.getByName("artifact:" + id).call(ctx, method, input);
+    } catch (err) {
+      return rejected(err);
+    }
+  }
+}
+export default {
+  async fetch() {
+    return new Response(null, { status: 404 });
+  },
+};

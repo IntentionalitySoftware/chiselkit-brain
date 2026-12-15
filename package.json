@@ -1,0 +1,25 @@
+{
+  "name": "@chiselkit/head",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./node": "./src/node.ts",
+    "./cloudflare": "./src/cloudflare.ts"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.ts",
+    "typecheck": "tsc -p .",
+    "sheet": "node scripts/build-sheet.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261209.1",
+    "@types/node": "^24.0.0",
+    "esbuild": "0.28.2",
+    "everystate": "0.4.9",
+    "typescript": "7.0.2",
+    "workerd": "1.20261209.1"
+  }
+}

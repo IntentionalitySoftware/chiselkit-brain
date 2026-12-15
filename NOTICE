@@ -1,0 +1,61 @@
+ChiselKit Sheet — third-party notices
+
+The MIT grant in LICENSE does not replace the notices or terms for the
+following material. Paths are relative to the repository root.
+
+IronCalc (https://github.com/ironcalc/IronCalc)
+------------------------------------------------
+Copyright 2023 EqualTo GmbH
+Copyright 2023 - Present IronCalc contributors
+Copyright 2026 - Present IronCalc GmbH
+
+IronCalc is available under MIT OR Apache-2.0. The original license texts
+are retained in LICENSE-MIT and LICENSE-APACHE. oracle/ironcalc-upstream
+contains the reference sources pinned in oracle/PINNED. crates/engine-base
+and crates/engine-xlsx are modified derivatives of its base and xlsx crates.
+
+Unicode CLDR 48.2 locale data
+-----------------------------
+Copyright © 2015-2024 Unicode, Inc.
+
+The locales.bin data in the reference and derived base crates is licensed
+under the Unicode License v3 (Unicode-3.0). Include the complete notice in
+crates/engine-base/THIRD-PARTY-NOTICES.md when redistributing this data,
+including in binaries. The reference copy is in
+oracle/ironcalc-upstream/base/THIRD-PARTY-NOTICES.md.
+
+Bessel functions
+----------------
+The bessel_j0_y0.rs, bessel_j1_y1.rs and bessel_jn_yn.rs sources under
+src/functions/engineering/transcendental/ in both base crates retain this
+notice:
+
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunSoft, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+
+Chrono-TZ (https://github.com/chronotope/chrono-tz)
+---------------------------------------------------
+Copyright (c) 2016-2024 Benjamin Sago & the chronotope maintainers
+
+crates/engine-tzdata adapts chrono-tz 0.10.4 (MIT OR Apache-2.0), with
+regenerated zone tables and recurring-rule support. See the original terms
+and attribution in crates/engine-tzdata/LICENSE.
+
+IANA Time Zone Database (https://www.iana.org/time-zones)
+---------------------------------------------------------
+The tzdb 2026e files in crates/engine-tzdata/tz/ are in the public domain.
+See crates/engine-tzdata/tz/LICENSE. The three BSD-licensed files named as
+exceptions there (date.c, newstrftime.3 and strftime.c) are not included.
+
+Build dependencies
+------------------
+The lists above cover material copied into this source tree, not a license
+inventory for every build. Cargo and npm fetch additional packages under
+their own terms. For binary redistribution, collect notices for the versions
+and features actually linked, including any embedded data. Use
+`cargo metadata --format-version 1` and facade/worker/package-lock.json
+to identify dependencies; consult their license files for the full terms.

@@ -1,0 +1,16 @@
+node_modules/
+build/
+dist/
+*.sqlite*
+*.wasm
+/.head-fixture/
+/.video-head/
+.wrangler/
+.cache/
+__pycache__/
+*.log
+.DS_Store
+.env
+.env.*
+.dev.vars
+.dev.vars.*
