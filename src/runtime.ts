@@ -23,9 +23,24 @@ import type {
   Inputs,
   JobStatus,
   Json,
+  Kit,
   Outcome,
   Written,
 } from "./types.ts";
+
+export function jsonBackend<S, E extends Json, C extends Json[], P extends Json, I extends Json[] | null>(
+  kit: Kit<S, E, C, P, I>,
+): BackendAdapter {
+  return {
+    version: kit.version,
+    apply(checkpoint, edits, inputs) {
+      const result = kit.apply(kit.restore(checkpoint as P), edits as E[], inputs);
+      if (!result.ok) return result;
+      const { state, changes, previous } = result.value;
+      return ok({ state: kit.checkpoint(state), edits: changes, previous });
+    },
+  };
+}
 
 export const replacementBackend: BackendAdapter = {
   version: "head-json-v1",

@@ -2,6 +2,15 @@
 
 Local prototype (not a published package). The shared ChiselKit standard governs. Extraction source: [Sheet milestone-12-verified](https://github.com/intentionalitysoftware/chiselkit-sheet/tree/ecb707b55a4cb451250d88df5a05d2fd9da8ac9c). See the proof status below before relying on a capability.
 
+## Optional Head
+
+One kit operates on one document. Call the kit directly with a state, edits and explicit inputs, or let Head supply those inputs and record the same domain operation. The host decides which mode to use, authenticates people and sets permissions. Direct use needs no Head installation, caller context, durable store, network service or job executor. It does **not** inherit Head's retries, history or recovery. With Head, its journal is the single committed history; a kit session is disposable working state.
+
+* **Structural contract.** Implement `Kit` below in the domain package without importing Head. Check assignability at the integration boundary. `checkpoint` captures a detached, restorable image; `restore` returns an independent state. Both expect valid, compatible data. `apply` is synchronous and deterministic for a given state, ordered edits, clock, seed and zone. Return a typed failure or the resulting state, actual domain changes and inverse (or null if unavailable). State can be a mutable session: use the returned state and keep checkpoints, not aliases, for branching. Version incompatible changes explicitly. Domain reads, plans, import/export and resource lifetimes stay domain-specific.
+* **JSON adaptation.** Only the host imports `jsonBackend(kit)`. Pass the result as `backend` to Node or the DO constructor; inject `now`, `seed`, `timeZone` and, for jobs, `executor`. Call `create(ctx, { state: kit.checkpoint(initial) })`; `read` returns the checkpoint in `value.state`. Both live edits and journal replay restore the checkpoint, call the same kit and checkpoint the result. Input edits are journaled; the **output** change array becomes `changes.edits`, not a copy of the command. Inverse edits become `previous`. Usual response bounds apply. Validate incoming checkpoints before create and edits at the kit or host boundary; generics do not validate wire data. Use canonical JSON-compatible values and stable versions. The bridge does not synthesize a revert transition, trace or other domain capabilities; the existing `BackendAdapter` extension points remain available.
+* **Stateful Sheet.** `createSheetKit(compiledModule)` in `sheet/kit.ts` provides create, checkpoint, restore, apply, digest, range read and close for a workbook started empty. It shares `sheet/wasm.ts` and the ABI 1 `apply2` operation with the hosted Sheet adapter, not a JSON translation of the workbook. Pass decimal seed strings in the engine's supported 63-bit range. Time zone is set at create and subsequently belongs to workbook state; change it by edit. The direct caller owns each session, closes it, and restores from its own checkpoint after a trap or poisoned session. Non-edit helpers can throw on invalid handles or images. Hosted Sheet keeps the existing release-specific RPC, inputs, limits, conflict handling, journal deltas and session recycling.
+* **Conformance.** In `tests/conformance.ts`, `assertEditParity` restores a detached checkpoint, checks initial observations against a separately initialized hosted document, applies cloned edits with the same inputs, and compares observations, changes and inverse or the typed refusal plus unchanged state. Supply meaningful domain observations and check expected values independently. Test host-only recovery and retries separately. This pattern is a target for other kits, not evidence that every kit already conforms.
+
 ## Boundaries
 
 * `src/index.ts` (`@chiselkit/head`): no Cloudflare, Node, Sheet or native imports. `StorageAdapter` owns single-writer serialization, atomic SQLite, explicit flush and erase. The portable protocol owns context checks, pin, tombstone recovery, unlocked fork, journal/receipt/checkpoint identity, catch-up, job dispatch and fencing. Domain engines own edits, inverse and exact changes. Host supplies time, entropy and zone. The lightweight default JSON backend uses one replacement state per `edits` array. A custom reducer must be deterministic and replayable from its inputs. Sheet has a separate stateful session adapter (its v1 RPC calls the artifact `workbook`); no spreadsheet or media parsing in core.
@@ -44,6 +53,7 @@ Job acceptance and claims commit before `execute`. `sync` awaits an attempt; `as
 
 ## Proof status
 
+* **Optional Head CHIS-113, local:** strict typecheck and 11 Head tests, including JSON kit/direct vs Node and existing private workerd checks. `npm run test:sheet` ran the pinned WASM directly (browser bundle containing only Sheet adapter, ABI and schema modules; no external JS or WASM imports) and via private workerd Sheet + Head SQLite. At the same clock, seed and Chicago zone, changing A1 from 3 to 8 recalculated B1 (`=A1*2`) from 6 to 16. Matching range values, formulas, display, RAND/NOW, content digest, diff, changes, inverse and `NotSingleCell` refusal. After restart with changed host defaults, replay and retry preserved tx 2 and the receipt; a mismatched retry failed. Also reran M10 recycling and M12 diff/timezone. This is the ecb707b extraction, not proof of another Sheet checkout, every operation, a deployed service or native Video parity. The earlier results below are separate runs.
 * **Head CHIS-107, Mac mini:** strict TypeScript, 10 tests including Node SQLite vs private workerd RPC with a stub executor, cancellation/late results, revision pinning, crash and explicit resume, cache, snapshot fallback, migration, 4 MB receipt splitting, fork and destroy. The browser bundle of `src/index.ts` contained only six portable modules.
 * **Sheet CHIS-107:** all 26 seeded M10/M11/M12 candidate scripts passed together on the extraction, including Everystate trace conformance, process kills, poisoned-instance recycling, upgrade from M10, fork races, imports, limits, and operational checks. Actual 3,719,403-byte Rust WASM, SHA-256 `b82dd6371c48c352a4f273638fd7803797fe4e509543200e989e822d1062e8ec`, workerd 1.20261209.1. M12 median cold first read 338 ms for 18,267 cells/13,196 formulas at tx 338 (850 ms bound). Commands and test staging in [README.md](README.md); candidate steps only, not every upstream verify control, full temporal model checking or deployed performance. Sheet pin identifies upstream schema/engine, not a Head release.
 * **Video CHIS-106, independent sibling evidence:** injected local Deckard `JobExecutor` on Node/SQLite and private workerd. Three dispatches per host despite retries; matching artifact refs and uncached renders. Tx 2 edited 90-frame MP4 SHA-256 `daa6e112ba603eff2968883c7bd022a0ca971c7a53ed69fa4862efe9a1275e60`. Head cross-checked the proof files read-only; the native integration run was Video's, not the stub tests above.
@@ -75,6 +85,15 @@ export type Written = Revision & {
 };
 export type Write = { requestId: number; baseTx?: string; diffLimit?: number };
 export type Inputs = { clockMs: number; seed: string; timeZone: string };
+export interface Kit<State, Edit, Changes, Checkpoint = State, Previous = Edit[] | null> {
+  version: string;
+  checkpoint(state: State): Checkpoint;
+  restore(checkpoint: Checkpoint): State;
+  apply(state: State, edits: Edit[], inputs: Inputs): Outcome<{ state: State; changes: Changes; previous: Previous }>;
+}
+export function jsonBackend<S, E extends Json, C extends Json[], P extends Json, I extends Json[] | null>(
+  kit: Kit<S, E, C, P, I>,
+): BackendAdapter;
 export interface BackendAdapter {
   version: string;
   apply(state: Json, edits: Json[], inputs: Inputs): Outcome<{ state: Json; edits: Json[]; previous: Json[] | null }>;

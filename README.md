@@ -9,8 +9,32 @@ Portable TypeScript control plane for lightweight deterministic state, a statefu
 | `src/runtime.ts`, `src/jobs.ts` | Pure JSON reducer boundary, actor history, revision reads and job acceptance/attempts/status/cancellation. |
 | `src/node.ts` | Direct API via Node 24 `node:sqlite`. Per-artifact file and promise queue, separate tombstone registry, exclusive directory ownership, `synchronous=FULL` commit as durability barrier. Always await `close()`. |
 | `src/cloudflare.ts` | DO SQLite storage, private `HeadService` binding, `HeadObject`, independent registry, lifetime extension via `waitUntil`. |
+| `sheet/kit.ts`, `sheet/wasm.ts` | Standalone Sheet adapter and ABI shared with the hosted backend. No Head runtime, storage, RPC or caller context. |
 | `sheet/backend.ts`, `sheet/index.ts` | Stateful backend plus private `Sheets`/`WorkbookObject` wrapper; cell and structural conflicts, domain validation, ABI 1 serialization, poison/recycle, provenance and count indexes. |
 | `scripts/generate-contract.mjs`, `scripts/build-sheet.mjs` | Domain schema → self-contained TS/JSON and Sheet test artifact. The generated commit is the upstream **schema and engine** pin, not a Head commit. |
+
+## Direct or with Head
+
+Use a kit directly when the caller owns state and policy. Add Head for one document's journal, recovery, request receipts, history, changes and optional jobs. Do not maintain two authoritative histories. The domain package need not depend on Head, even for types: conform structurally to `Kit` in `src/types.ts` and check the pairing in the integration package.
+
+```ts
+import { createSheetKit } from "./sheet/kit.ts";
+
+declare const module: WebAssembly.Module;
+const kit = createSheetKit(module);
+const inputs = { clockMs: 1704067200000, seed: "7", timeZone: "America/Chicago" };
+const book = kit.create(inputs);
+const edit = kit.apply(book, [{ ref: "A1", input: "3" }, { ref: "B1", input: "=A1*2" }], inputs);
+if (edit.ok) {
+  const saved = kit.checkpoint(edit.value.state);
+  const copy = kit.restore(saved);
+  console.log(kit.read(copy, "B1").display);
+  kit.close(copy);
+}
+kit.close(book);
+```
+
+Here the caller loads the pinned compiled WASM. A Sheet session is mutable; `checkpoint` captures an independent image. Keep a known-good checkpoint if recovery matters. For hosted Sheet, use the private `Sheets` binding rather than putting WASM images in JSON. For JSON kits, use `openNodeHead({ directory, backend: jsonBackend(kit), now, seed, timeZone })` and `create(ctx, {state: kit.checkpoint(initial)})`. See [SPEC.md](SPEC.md) for input validation and replay obligations.
 
 ## Reproduce locally
 
@@ -33,11 +57,14 @@ rustup target add wasm32-unknown-unknown
 bash scripts/wasm.sh "$SHEET"
 npm run sheet
 npm run typecheck
+npm run test:sheet
 python3 scripts/check-sheets-deploy.py --self-test
 python3 scripts/check-sheets-deploy.py --m12 dist/wrangler.json
 ```
 
 `wasm.sh` uses `git archive` at the pinned SHA, not the candidate's working tree. Scratch defaults to `.head-fixture/` in Head. To use another location, set `HEAD_FIXTURE` to an absolute, not-yet-created directory under an existing parent before running `wasm.sh` and keep the same setting for the commands below.
+
+`npm run test:sheet` regenerates the bundle from the existing WASM; it does not compile Rust. It runs a browser-targeted, dependency-checked standalone kit and a private local workerd service with SQLite, then restarts the service with different host inputs and verifies the committed state and receipt. `tests/conformance.ts` provides the same parity check to `tests/kit.test.ts` and `tests/sheet.ts`. The former runs without any generated Sheet artifacts.
 
 ### Optional Sheet candidate suite
 

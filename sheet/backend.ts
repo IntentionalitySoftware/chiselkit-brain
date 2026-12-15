@@ -4,12 +4,12 @@ import { Lifecycle } from "../src/lifecycle.ts";
 import { checkContext as validate, Refusal, sha256, utf8, decoder } from "../src/common.ts";
 import type { CallerContext } from "../src/types.ts";
 import wasmModule from "./engine.wasm";
-import { ERRORS, LIMITS, METHODS } from "./contract.ts";
+import { LIMITS, METHODS } from "./contract.ts";
+import { SheetWasm, engineFailure, fail, tooLarge, type Failure } from "./wasm.ts";
+export { fail, unavailable } from "./wasm.ts";
 declare const RELEASE: string;
 
-type Code = keyof typeof ERRORS;
 export type Method = keyof typeof METHODS;
-type Failure = { ok: false; code: Code; message: string; details?: Record<string, unknown> };
 export type Outcome = { ok: true; value: unknown } | Failure;
 type Actor = { kind: string; id: string; label: string };
 export type Context = {
@@ -23,102 +23,28 @@ export type Context = {
 };
 export type Input = Record<string, unknown>;
 
-const SIZE_LIMITS: Partial<Record<Code, keyof typeof LIMITS>> = {
-  RequestTooLarge: "maxRequestBytes",
-  BatchLimitExceeded: "maxEdits",
-  ReadLimitExceeded: "maxReadCells",
-  CellTooLong: "maxCellText",
-  DeltaTooLarge: "maxDeltaBytes",
-  ResultTooLarge: "maxResultBytes",
-  FormulaNestingExceeded: "maxFormulaNesting",
-  FormatAreaExceeded: "maxFormatCells",
-};
-
-export function fail(code: Code, message?: string, details?: Record<string, unknown>): Failure {
-  const limit = SIZE_LIMITS[code];
-  if (limit) details = { limit, max: LIMITS[limit], ...details };
-  const out: Failure = { ok: false, code, message: (message ?? ERRORS[code][1]).slice(0, 1000) || code };
-  if (details) out.details = details;
-  return out;
-}
-
-export function unavailable(message = "the engine is unavailable; retrying is safe"): Failure {
-  return fail("EngineUnavailable", message, { retryable: true });
-}
-
-type Api = {
-  memory: WebAssembly.Memory;
-  ck_session_version(): number;
-  ck_alloc(bytes: number): number;
-  ck_session(ptr: number, json: number, file: number): number;
-  ck_out_ptr(): number;
-};
-
 /** Close a handle unused for this long when another session starts. */
 const IDLE_MS = 60_000;
 
-class Engine {
-  private cause?: { error: unknown };
-  /** The instance's exports, dropped once it is lost so its memory can be collected. */
-  private api?: Api;
+class Engine extends SheetWasm {
   /** Each open handle, the object that owns it, and when it was last used. */
   private readonly handles = new Map<string, { owner: WeakRef<object>; used: number }>();
-
-  constructor() {
-    this.api = new WebAssembly.Instance(wasmModule, {}).exports as unknown as Api;
-    if (this.guard((api) => api.ck_session_version()) !== 1) throw new Error("expected session ABI 1");
-  }
-
-  get lost(): boolean {
-    return this.cause !== undefined;
-  }
-
-  private guard<T>(f: (api: Api) => T): T {
-    if (this.cause || !this.api) throw this.cause?.error ?? new Error("the engine instance is gone");
-    try {
-      return f(this.api);
-    } catch (error) {
-      this.cause = { error };
-      this.api = undefined;
-      this.handles.clear();
-      throw error;
-    }
-  }
-
-  /** One dispatch: raw response bytes, copied out of the instance. */
-  raw(request: unknown, file?: Uint8Array): Uint8Array {
-    return this.rawText(JSON.stringify(request), file);
-  }
-
-  /** One dispatch of request JSON text. */
-  rawText(request: string, file?: Uint8Array): Uint8Array {
-    const json = utf8.encode(request);
-    const length = file?.length ?? 0;
-    return this.guard((api) => {
-      const ptr = api.ck_alloc(json.length + length) >>> 0;
-      const view = new Uint8Array(api.memory.buffer);
-      view.set(json, ptr);
-      if (file) view.set(file, ptr + json.length);
-      const size = api.ck_session(ptr, json.length, length) >>> 0;
-      const out = api.ck_out_ptr() >>> 0;
-      return new Uint8Array(api.memory.buffer, out, size).slice();
-    });
-  }
+  protected onTrap = () => this.handles.clear();
 
   /** One JSON dispatch: the `ok` payload, or a Refusal with the engine's code. */
   call(request: unknown, file?: Uint8Array): any {
-    return this.parse(this.raw(request, file));
+    return this.unwrap(this.raw(request, file));
   }
 
   /** One dispatch of request JSON text: the `ok` payload, or a Refusal. */
   callText(request: string): any {
-    return this.parse(this.rawText(request));
+    return this.unwrap(this.rawText(request));
   }
 
-  private parse(raw: Uint8Array): any {
-    const response = JSON.parse(decoder.decode(raw));
-    if (response && typeof response === "object" && "ok" in response) return response.ok;
-    throw new Refusal(engineFailure(String(response?.error)));
+  private unwrap(raw: Uint8Array): any {
+    const result = this.parse(raw);
+    if (result.ok) return result.value;
+    throw new Refusal(result);
   }
 
   /**
@@ -160,46 +86,7 @@ class Engine {
   }
 }
 
-const PUBLIC_ENGINE_CODES = new Set<string>([
-  "InvalidXlsx",
-  "InvalidCsv",
-  "ExportFailed",
-  "MissingSheet",
-  "InvalidReference",
-  "MissingName",
-  "AmbiguousName",
-  "NonRangeName",
-  "NotSingleCell",
-  "InvalidEdit",
-  "BatchLimitExceeded",
-  "ReadLimitExceeded",
-  "CellTooLong",
-  "DeltaTooLarge",
-  "FormulaNestingExceeded",
-  "FormatAreaExceeded",
-]);
-
-function refusedFailure(p: { refused: string; reason?: string; message?: string }): Failure {
-  if (p.refused === "InvalidStructure")
-    return fail("InvalidStructure", "invalid structure: " + p.reason, { reason: p.reason });
-  if (p.refused === "InvalidCsv" && p.reason)
-    return fail("InvalidCsv", "invalid CSV: " + p.reason, { reason: p.reason });
-  if (p.refused === "InvalidEdit" && p.message) return fail("InvalidEdit", "invalid edit: " + p.message);
-  return engineFailure(p.refused);
-}
-
-function engineFailure(code: string): Failure {
-  if (code === "InvalidTimeZone") return fail("InvalidRequest", "invalid input: timeZone");
-  if (code === "ImportTooLarge") return tooLarge("ImportTooLarge", "maxImportExpandedBytes");
-  if (PUBLIC_ENGINE_CODES.has(code)) return fail(code as Code);
-  return unavailable("unexpected engine refusal " + code.slice(0, 64));
-}
-
 type Counts = { cells: number; formulaCells: number; sheets: number };
-
-function tooLarge(code: "ImportTooLarge" | "WorkbookTooLarge", limit: keyof typeof LIMITS): Failure {
-  return fail(code, undefined, { limit, max: LIMITS[limit] });
-}
 
 /** M12 §7: the first limit a write passes, growing a count past it; undefined within. */
 function overLimit(before: Counts | undefined, after: Counts): Failure | undefined {
@@ -216,7 +103,7 @@ function overLimit(before: Counts | undefined, after: Counts): Failure | undefin
 
 let engine: Engine | undefined;
 function liveEngine(): Engine {
-  if (!engine || engine.lost) engine = new Engine();
+  if (!engine || engine.lost) engine = new Engine(wasmModule);
   return engine;
 }
 const WORKBOOK = /^wb_[0-9a-f]{32}$/;
@@ -1076,13 +963,9 @@ export class SheetBackend implements StatefulBackendAdapter<Session> {
       seed: entropy,
       ...(diffLimit === undefined ? {} : { diffLimit }),
     };
-    const raw = session.engine.raw(request, file);
-    const text = decoder.decode(raw);
-    const response = JSON.parse(text);
-    if (!response || !("ok" in response)) return engineFailure(String(response?.error));
-    const p = response.ok;
-    if (p.poisoned) this.drop();
-    if (p.refused) return refusedFailure(p);
+    const written = session.engine.write(request, file, () => this.drop());
+    if (!written.ok) return written;
+    const p = written.value;
     // The engine has applied the edits: until the commit is durable, any failure discards the session.
     try {
       const over = overLimit(before, p.after);
@@ -1093,7 +976,7 @@ export class SheetBackend implements StatefulBackendAdapter<Session> {
       const seq = this.head + 1;
       const tx = String(seq - 1);
       if (p.delta.tx_id !== tx) throw new Error("the engine's head is not the journal's");
-      const cut = (changes: Record<string, unknown>) => ({ ...changes, cells: null, truncated: true });
+      const cut = (changes: typeof p.changes) => ({ ...changes, cells: null, truncated: true as const });
       // M11 §4 on the value as it is without diffLimit (its diff counted, not built, when cut).
       const size = (changes: unknown, previous: unknown) =>
         utf8Length(JSON.stringify({ tx, diff: null, previous, changes })) - 4 + (p.diffBytes as number);
@@ -1119,8 +1002,8 @@ export class SheetBackend implements StatefulBackendAdapter<Session> {
       this.trace("Apply", rid, seq);
       const delta = JSON.stringify(p.delta);
       const changesText = JSON.stringify(changes);
-      const touched = p.touched as [number, number, number][];
-      const structure = changes.structure as { op: string; sheet_id: number; at?: number; count?: number }[];
+      const touched = p.touched;
+      const structure = changes.structure;
       const valueDigest: string = session.engine.call({ op: "digest", handle: session.handle });
 
       this.stamp = { clock_ms: clock, seed: entropy };
