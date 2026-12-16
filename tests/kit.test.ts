@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { jsonBackend, type CallerContext, type Kit } from "../src/index.ts";
-import { openNodeHead } from "../src/node.ts";
+import { jsonBackend, type CallerContext, type Kit } from "@chiselkit/brain";
+import { openNodeBrain } from "@chiselkit/brain/node";
 import { assertEditParity } from "./conformance.ts";
 
 type Edit = { add: number };
@@ -23,7 +23,7 @@ const counter: Kit<number, Edit, Change[], { count: number }> = {
 };
 
 test("jsonBackend preserves kit checkpoints, semantic changes, inverse edits and refusals on replay", async (t) => {
-  const directory = mkdtempSync(join(tmpdir(), "head-kit-"));
+  const directory = mkdtempSync(join(tmpdir(), "brain-kit-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const inputs = { clockMs: 1704067200000, seed: "7", timeZone: "America/Chicago" };
   const ctx: CallerContext = {
@@ -42,18 +42,18 @@ test("jsonBackend preserves kit checkpoints, semantic changes, inverse edits and
     seed: () => inputs.seed,
     timeZone: inputs.timeZone,
   };
-  let head = openNodeHead(options);
-  t.after(() => head.close());
-  assert.ok((await head.create(ctx, { state: counter.checkpoint(3) })).ok);
+  let brain = openNodeBrain(options);
+  t.after(() => brain.close());
+  assert.ok((await brain.create(ctx, { state: counter.checkpoint(3) })).ok);
   let requestId = 0;
   const hosted = {
     async read() {
-      const read = await head.read(ctx);
+      const read = await brain.read(ctx);
       assert.ok(read.ok);
       return read.value.state;
     },
     async apply(edits: Edit[]) {
-      const r = await head.apply(ctx, { requestId: ++requestId, edits });
+      const r = await brain.apply(ctx, { requestId: ++requestId, edits });
       if (!r.ok) return r;
       assert.ok(r.value.changes);
       return {
@@ -67,10 +67,10 @@ test("jsonBackend preserves kit checkpoints, semantic changes, inverse edits and
   const result = await assertEditParity(counter, 3, [{ add: 4 }], inputs, counter.checkpoint, hosted);
   assert.ok(result.ok);
   assert.equal(result.value.state, 7);
-  await head.close();
-  head = openNodeHead({ ...options, seed: () => "different" });
+  await brain.close();
+  brain = openNodeBrain({ ...options, seed: () => "different" });
   assert.deepEqual(await hosted.read(), { count: 7 });
-  assert.deepEqual(await head.changesSince(ctx, { tx: "0" }), {
+  assert.deepEqual(await brain.changesSince(ctx, { tx: "0" }), {
     ok: true, value: { tx: "1", changes: [{ tx: "1", edits: result.value.changes }] },
   });
 });

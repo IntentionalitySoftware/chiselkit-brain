@@ -1,5 +1,6 @@
 {
-  "name": "@chiselkit/head",
+  "name": "@chiselkit/brain",
+  "description": "ChiselKit Brain: portable brain-core with brain-node and brain-cloudflare-do adapters.",
   "version": "0.0.1",
   "private": true,
   "type": "module",

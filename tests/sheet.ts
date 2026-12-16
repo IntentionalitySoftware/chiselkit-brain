@@ -83,7 +83,7 @@ async function serve(dir: string) {
   };
 }
 
-test("standalone Sheet and private Head agree on checkpoint, edits, values, refusals and recovery", async (t) => {
+test("standalone Sheet and private Brain agree on checkpoint, edits, values, refusals and recovery", async (t) => {
   const kit = await standalone();
   const state = kit.create(inputs);
   assert.ok(kit.apply(state, seed, inputs).ok);

@@ -70,7 +70,7 @@ export interface JobExecutor {
   status(key: string): Promise<Outcome<{ progress: number }>>;
   cancel(key: string): Promise<void>;
 }
-export type HeadOptions = {
+export type BrainOptions = {
   backend?: BackendAdapter;
   executor?: JobExecutor;
   migrate?: boolean;
@@ -78,7 +78,7 @@ export type HeadOptions = {
   now?: () => number;
   seed?: () => string;
 };
-export interface Head {
+export interface Brain {
   create(ctx: CallerContext, input: { state: Json }): Promise<Outcome<Revision>>;
   head(ctx: CallerContext): Promise<Outcome<Revision>>;
   read(ctx: CallerContext, input?: { at?: string }): Promise<Outcome<Revision & { state: Json; timeZone: string }>>;

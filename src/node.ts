@@ -6,7 +6,7 @@ import { Artifact, client, type Route } from "./runtime.ts";
 import { checkContext, fail } from "./common.ts";
 import { mark, stone } from "./lifecycle.ts";
 import type { Sql, SqlValue, StorageAdapter } from "./ports.ts";
-import type { Head, HeadOptions } from "./types.ts";
+import type { Brain, BrainOptions } from "./types.ts";
 
 export function nodeStorage(file: string, registry: StorageAdapter["registry"]) {
   const db = new DatabaseSync(file);
@@ -81,14 +81,14 @@ export function nodeStorage(file: string, registry: StorageAdapter["registry"]) 
   return storage;
 }
 
-export function openNodeHead(options: HeadOptions & { directory: string }): Head & { close(): Promise<void> } {
+export function openNodeBrain(options: BrainOptions & { directory: string }): Brain & { close(): Promise<void> } {
   mkdirSync(options.directory, { recursive: true, mode: 0o700 });
   const owner = new DatabaseSync(join(options.directory, "owner.sqlite"));
   try {
     owner.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT");
   } catch (e) {
     owner.close();
-    throw new Error("Head requires exclusive ownership of the SQLite directory", { cause: e });
+    throw new Error("Brain requires exclusive ownership of the SQLite directory", { cause: e });
   }
   const stores = new Map<string, ReturnType<typeof nodeStorage>>();
   const artifacts = new Map<string, Artifact>();

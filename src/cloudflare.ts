@@ -1,9 +1,9 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { Artifact, type HeadMethod } from "./runtime.ts";
+import { Artifact, type BrainMethod } from "./runtime.ts";
 import { checkContext, rejected } from "./common.ts";
 import { mark, stone } from "./lifecycle.ts";
 import type { Pin, Sql, StorageAdapter } from "./ports.ts";
-import type { CallerContext, HeadOptions, Outcome } from "./types.ts";
+import type { CallerContext, BrainOptions, Outcome } from "./types.ts";
 
 export function cloudflareStorage(ctx: DurableObjectState, registry: StorageAdapter["registry"]): StorageAdapter {
   return {
@@ -17,12 +17,12 @@ export function cloudflareStorage(ctx: DurableObjectState, registry: StorageAdap
 }
 
 interface Env {
-  ARTIFACTS: DurableObjectNamespace<HeadObject>;
+  ARTIFACTS: DurableObjectNamespace<BrainObject>;
 }
-export class HeadObject extends DurableObject<Env> {
+export class BrainObject extends DurableObject<Env> {
   private store: StorageAdapter;
   private artifact: Artifact;
-  constructor(ctx: DurableObjectState, env: Env, options: HeadOptions = {}) {
+  constructor(ctx: DurableObjectState, env: Env, options: BrainOptions = {}) {
     super(ctx, env);
     this.store = cloudflareStorage(ctx, (id) => env.ARTIFACTS.getByName("tombstone:" + id));
     this.artifact = new Artifact(this.store, {
@@ -32,7 +32,7 @@ export class HeadObject extends DurableObject<Env> {
       retain: (task) => ctx.waitUntil(task),
     });
   }
-  async call(ctx: CallerContext, method: HeadMethod, input: unknown): Promise<Outcome<unknown>> {
+  async call(ctx: CallerContext, method: BrainMethod, input: unknown): Promise<Outcome<unknown>> {
     return this.artifact.call(ctx, method, input, (source, m, i) =>
       this.env.ARTIFACTS.getByName("artifact:" + source.artifact).call(source, m, i),
     );
@@ -44,8 +44,8 @@ export class HeadObject extends DurableObject<Env> {
     return stone(this.store);
   }
 }
-export class HeadService extends WorkerEntrypoint<Env> {
-  async call(ctx: CallerContext, method: HeadMethod, input: any = {}): Promise<Outcome<unknown>> {
+export class BrainService extends WorkerEntrypoint<Env> {
+  async call(ctx: CallerContext, method: BrainMethod, input: any = {}): Promise<Outcome<unknown>> {
     try {
       const now = Date.now();
       const defect = checkContext(ctx, now) ?? (method === "fork" ? checkContext(input?.target, now) : undefined);

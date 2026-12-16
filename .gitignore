@@ -3,6 +3,8 @@ build/
 dist/
 *.sqlite*
 *.wasm
+/.brain-fixture/
+/.video-brain/
 /.head-fixture/
 /.video-head/
 .wrangler/
