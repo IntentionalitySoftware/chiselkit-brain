@@ -174,6 +174,64 @@ test("private workerd stores the same opaque content with identical digests, and
   assert.deepEqual(await worker.call("apply", { requestId: 2, baseTx: "1", edits: edits[1] }), remote.second);
 });
 
+const spreadsheetTypes = [
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-excel",
+  "application/vnd.oasis.opendocument.spreadsheet",
+];
+const pathLikeMediaTypes = [
+  "/tmp/input.xlsx",
+  "https://example.com/report.xlsx",
+  "file:///Users/someone/report.xlsx",
+  "data:text/plain,hi",
+  "C:\\exports\\report.xlsx",
+  "~/exports/report.xlsx",
+  "\\\\server\\share\\report.xlsx",
+  "./exports/report.xlsx",
+  "exports/2027/report.xlsx",
+];
+
+test("media refs keep their own format check: dotted MIME subtypes pass on input and output", async (t) => {
+  let mediaType = spreadsheetTypes[0];
+  const seen: string[][] = [];
+  const executor: JobExecutor = {
+    version: "media-1",
+    async execute(req) {
+      seen.push(req.inputRefs.map((r) => r.mediaType));
+      return { ok: true, value: { artifactRefs: [{ sha256: "d".repeat(64), size: 2, mediaType }] } };
+    },
+    async status() {
+      return { ok: true, value: { progress: 0 } };
+    },
+    async cancel() {},
+  };
+  const brain = openNodeBrain({ directory: temp(t), executor });
+  t.after(() => brain.close());
+  const ctx = context("workbook");
+  const created = await brain.create(ctx, { state: {} });
+  assert.ok(created.ok);
+  let requestId = 0;
+  for (const type of spreadsheetTypes) {
+    mediaType = type;
+    const done = await brain.submitJob(ctx, {
+      pinnedRevision: { tx: "0", digest: created.value.digest },
+      capabilities: { hardware: "cpu", runtime: "test" },
+      version: "v1",
+      kind: "export",
+      mode: "sync",
+      requestId: ++requestId,
+      plan: { sheet: requestId },
+      inputRefs: [{ sha256: "a".repeat(64), size: 10, mediaType: type }],
+    });
+    assert.ok(done.ok, JSON.stringify(done));
+    assert.equal(done.value.status, "completed", type);
+    assert.deepEqual(done.value.artifactRefs, [{ sha256: "d".repeat(64), size: 2, mediaType: type }]);
+    const again = await brain.jobStatus(ctx, { key: done.value.key });
+    assert.deepEqual(again, done);
+  }
+  assert.deepEqual(seen, spreadsheetTypes.map((type) => [type]));
+});
+
 test("job plans, refs, pins and results still refuse paths, URLs, inline data and reference keys", async (t) => {
   const directory = temp(t);
   let mediaType = "video/mp4";
@@ -224,7 +282,6 @@ test("job plans, refs, pins and results still refuse paths, URLs, inline data an
     await refused({ ...input, requestId: ++id, plan: [{ deep: { [k]: 1 } }] });
     await refused({ ...input, requestId: ++id, inputRefs: [{ ...input.inputRefs[0], [k]: "x" } as never] });
   }
-  await refused({ ...input, requestId: ++id, inputRefs: [{ ...input.inputRefs[0], mediaType: "text/notes.txt" }] });
   await refused({ ...input, requestId: ++id, capabilities: { hardware: "cpu", runtime: "./bin" } });
   const pinned = context("calendar/2027/standup.ics");
   const other = await brain.create(pinned, { state: notes.checkpoint(initial) as Json });
@@ -232,10 +289,13 @@ test("job plans, refs, pins and results still refuse paths, URLs, inline data an
   await refused({ ...input, requestId: ++id }, pinned);
   assert.equal(calls, 1);
 
-  mediaType = "text/notes.txt";
-  const bad = await brain.submitJob(ctx, { ...input, requestId: ++id, plan: { range: [1, 2] } });
-  assert.ok(bad.ok);
-  assert.equal(bad.value.status, "failed");
-  assert.deepEqual(bad.value.error, { code: "InvalidOutput", retryable: false });
-  assert.equal(bad.value.artifactRefs, undefined);
+  for (const type of pathLikeMediaTypes) {
+    await refused({ ...input, requestId: ++id, inputRefs: [{ ...input.inputRefs[0], mediaType: type }] });
+    mediaType = type;
+    const bad = await brain.submitJob(ctx, { ...input, requestId: ++id, plan: { output: id } });
+    assert.ok(bad.ok);
+    assert.equal(bad.value.status, "failed", type);
+    assert.deepEqual(bad.value.error, { code: "InvalidOutput", retryable: false });
+    assert.equal(bad.value.artifactRefs, undefined);
+  }
 });

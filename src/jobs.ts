@@ -99,7 +99,7 @@ export class Jobs<S> {
     requireValid(this.executor?.version, "BackendUnavailable");
     const backendVersion = this.executor.version;
     const payload = { pinnedRevision, kind, version, plan, inputRefs, backendVersion, capabilities };
-    requireNoPaths(payload);
+    requireNoPaths({ pinnedRevision, kind, version, plan, backendVersion, capabilities });
     requireValid(utf8.encode(canonical(payload)).length <= LIMITS.maxRequestBytes, "RequestTooLarge");
     const recorded = j.sql
       .exec<{ value_digest: string }>("SELECT value_digest FROM digests WHERE seq=?", txNumber(tx) + 1)
@@ -212,8 +212,7 @@ export class Jobs<S> {
         (!Array.isArray(result.value?.artifactRefs) ||
           !result.value.artifactRefs.length ||
           result.value.artifactRefs.length > 1000 ||
-          !Array.from(result.value.artifactRefs).every(validMedia) ||
-          !clean(result.value.artifactRefs))
+          !Array.from(result.value.artifactRefs).every(validMedia))
       )
         result = fail("InvalidOutput");
     } catch {
