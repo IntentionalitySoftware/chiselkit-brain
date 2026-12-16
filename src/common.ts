@@ -62,27 +62,38 @@ export function request(id: number) {
 export function canonical(value: unknown): string {
   const visit = (v: unknown, depth: number): string => {
     requireValid(depth < 100);
-    if (typeof v === "string") {
-      requireValid(!/^(?:[a-zA-Z]:[\\/]|\/|~\/|\.\.?\/|file:|data:|https?:\/\/|\\\\)/i.test(v));
-      requireValid(!/^(?:[\w .-]+[\\/])+[\w .-]+\.[\w-]{1,12}$/.test(v));
-      return JSON.stringify(v);
-    }
-    if (v === null || typeof v === "boolean" || Number.isFinite(v)) return JSON.stringify(v);
+    if (typeof v === "string" || v === null || typeof v === "boolean" || Number.isFinite(v)) return JSON.stringify(v);
     if (Array.isArray(v)) return "[" + Array.from(v, (item) => visit(item, depth + 1)).join(",") + "]";
     requireValid(typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype);
     return (
       "{" +
       Object.keys(v)
         .sort()
-        .map((k) => {
-          requireValid(!/^(?:path|filePath|localPath|bytes|base64|url)$/i.test(k));
-          return visit(k, depth + 1) + ":" + visit((v as Record<string, unknown>)[k], depth + 1);
-        })
+        .map((k) => JSON.stringify(k) + ":" + visit((v as Record<string, unknown>)[k], depth + 1))
         .join(",") +
       "}"
     );
   };
   return visit(value, 0);
+}
+export function requireNoPaths(value: unknown) {
+  const text = (s: string) =>
+    requireValid(
+      !/^(?:[a-zA-Z]:[\\/]|\/|~\/|\.\.?\/|file:|data:|https?:\/\/|\\\\)/i.test(s) &&
+        !/^(?:[\w .-]+[\\/])+[\w .-]+\.[\w-]{1,12}$/.test(s),
+    );
+  const visit = (v: unknown, depth: number) => {
+    requireValid(depth < 100);
+    if (typeof v === "string") text(v);
+    else if (Array.isArray(v)) Array.from(v, (item) => visit(item, depth + 1));
+    else if (v && typeof v === "object")
+      for (const [k, item] of Object.entries(v)) {
+        requireValid(!/^(?:path|filePath|localPath|bytes|base64|url)$/i.test(k));
+        text(k);
+        visit(item, depth + 1);
+      }
+  };
+  visit(value, 0);
 }
 export async function sha256(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>);

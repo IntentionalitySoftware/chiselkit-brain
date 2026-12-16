@@ -2,6 +2,10 @@
 
 The Brain rename changes package and TypeScript names only. Reopen the same SQLite directory or Durable Object namespace. Keep the existing class binding for a persisted namespace (a wrapper can re-export `BrainObject` under its configured name). The `head()` RPC, `headTx` conflict field, journal format, and stored engine identity are unchanged. No `migrate` flag is needed for the rename.
 
+## Job-only path guard
+
+Domain state, edits, changes, inverse edits and read-only hook values now accept any JSON string or key; previously a URL, path or `data:` string, or a `path`/`url`/`bytes`-style key, anywhere in them was refused as `InvalidRequest`. Canonical serialization no longer screens content; a separate validator applies the unchanged path/bytes rule to job plans, refs, versions, capabilities and the persisted tenant pin, and now also to executor artifact refs (`InvalidOutput`). Every value accepted before serializes byte-for-byte the same, so digests, `planHash`, job keys, `head()`, `headTx` and stored identity are unchanged and existing stores reopen without migration. Rollback is forward-only for new content: in a local check the cba904e build reopened a store holding a newly allowed URL, answered `head()`, and refused `read` (also at tx 0) with `InvalidRequest`, because its cold replay re-hashes through the old guard.
+
 ## Adapter extensions
 
 Additive and optional: `diffLimit` reaches adapter `apply`, adapter domain `counts`/`truncated` surface as `Written.domainCounts`/`truncated`, and `describe`/`trace`/`verifyIntegrity` may return an `Outcome` (also bridged by `jsonBackend`). No storage, journal, digest, `head()`, `headTx` or engine identity change; existing stores reopen without migration. In a local Node check, the previous writer reopened a store written by this one and returned the same receipt (including `domainCounts`), state and changes; the forward-only guidance below still applies.

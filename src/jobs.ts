@@ -1,4 +1,16 @@
-import { canonical, fail, hash, ok, request, requireValid, txNumber, utf8, LIMITS, rejected } from "./common.ts";
+import {
+  canonical,
+  fail,
+  hash,
+  ok,
+  request,
+  requireNoPaths,
+  requireValid,
+  txNumber,
+  utf8,
+  LIMITS,
+  rejected,
+} from "./common.ts";
 import type { Lifecycle } from "./lifecycle.ts";
 import type { JobExecutor, JobRequest, JobResult, JobSubmission, JobStatus, MediaRef, Outcome } from "./types.ts";
 import type { Pin } from "./ports.ts";
@@ -14,6 +26,14 @@ function validMedia(ref: MediaRef) {
     typeof ref.mediaType === "string" &&
     /^[\w.+-]{1,128}\/[\w.+-]{1,128}$/.test(ref.mediaType)
   );
+}
+function clean(value: unknown) {
+  try {
+    requireNoPaths(value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 type Row = { job: JobRequest; state: JobStatus; attempt: number };
 type Active = { cancelled: boolean; done: Promise<Outcome<JobStatus>> };
@@ -79,6 +99,7 @@ export class Jobs<S> {
     requireValid(this.executor?.version, "BackendUnavailable");
     const backendVersion = this.executor.version;
     const payload = { pinnedRevision, kind, version, plan, inputRefs, backendVersion, capabilities };
+    requireNoPaths(payload);
     requireValid(utf8.encode(canonical(payload)).length <= LIMITS.maxRequestBytes, "RequestTooLarge");
     const recorded = j.sql
       .exec<{ value_digest: string }>("SELECT value_digest FROM digests WHERE seq=?", txNumber(tx) + 1)
@@ -86,6 +107,7 @@ export class Jobs<S> {
     requireValid(recorded?.value_digest === digest, "RevisionMismatch");
     const planHash = await hash(payload);
     const { organization, canvas, artifact } = pin;
+    requireNoPaths({ organization, canvas, artifact });
     const key = await hash({ organization, canvas, artifact, planHash });
     const job = { ...payload, organization, canvas, artifact, planHash, key };
     const state: JobStatus = {
@@ -190,7 +212,8 @@ export class Jobs<S> {
         (!Array.isArray(result.value?.artifactRefs) ||
           !result.value.artifactRefs.length ||
           result.value.artifactRefs.length > 1000 ||
-          !Array.from(result.value.artifactRefs).every(validMedia))
+          !Array.from(result.value.artifactRefs).every(validMedia) ||
+          !clean(result.value.artifactRefs))
       )
         result = fail("InvalidOutput");
     } catch {
@@ -204,7 +227,7 @@ export class Jobs<S> {
         row.state.progress = 1;
       } else {
         row.state.status = "failed";
-        const code = /^[a-zA-Z][\w.-]{0,63}$/.test(result.code) ? result.code : "BackendError";
+        const code = /^[a-zA-Z][\w.-]{0,63}$/.test(result.code) && clean(result.code) ? result.code : "BackendError";
         row.state.error = { code, retryable: result.details?.retryable === true };
       }
       return true;
