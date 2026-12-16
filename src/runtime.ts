@@ -18,14 +18,29 @@ import type { StorageAdapter, StatefulBackendAdapter } from "./ports.ts";
 import type {
   BackendAdapter,
   CallerContext,
-  Head,
-  HeadOptions,
+  Brain,
+  BrainOptions,
   Inputs,
   JobStatus,
   Json,
+  Kit,
   Outcome,
   Written,
 } from "./types.ts";
+
+export function jsonBackend<S, E extends Json, C extends Json[], P extends Json, I extends Json[] | null>(
+  kit: Kit<S, E, C, P, I>,
+): BackendAdapter {
+  return {
+    version: kit.version,
+    apply(checkpoint, edits, inputs) {
+      const result = kit.apply(kit.restore(checkpoint as P), edits as E[], inputs);
+      if (!result.ok) return result;
+      const { state, changes, previous } = result.value;
+      return ok({ state: kit.checkpoint(state), edits: changes, previous });
+    },
+  };
+}
 
 export const replacementBackend: BackendAdapter = {
   version: "head-json-v1",
@@ -52,10 +67,10 @@ function sessions(backend: BackendAdapter): StatefulBackendAdapter<Session> {
     close() {},
   };
 }
-export type HeadMethod = keyof Head;
-export type Route = (ctx: CallerContext, method: HeadMethod, input: any) => Promise<Outcome<unknown>>;
-export function client(route: Route): Head {
-  const methods: HeadMethod[] = [
+export type BrainMethod = keyof Brain;
+export type Route = (ctx: CallerContext, method: BrainMethod, input: any) => Promise<Outcome<unknown>>;
+export function client(route: Route): Brain {
+  const methods: BrainMethod[] = [
     "create",
     "head",
     "read",
@@ -84,9 +99,9 @@ export function client(route: Route): Head {
         }
       },
     ]),
-  ) as unknown as Head;
+  ) as unknown as Brain;
 }
-export type RuntimeOptions = HeadOptions & {
+export type RuntimeOptions = BrainOptions & {
   now: () => number;
   seed: () => string;
   retain: (task: Promise<unknown>) => void;
@@ -130,7 +145,7 @@ export class Artifact {
     this.cached = { session, head: 1, snapshotTx: 0 };
     return ok(value);
   }
-  async call(ctx: CallerContext, method: HeadMethod, input: any, source?: Route): Promise<Outcome<unknown>> {
+  async call(ctx: CallerContext, method: BrainMethod, input: any, source?: Route): Promise<Outcome<unknown>> {
     try {
       const defect = checkContext(ctx, this.opts.now());
       if (defect) return defect;
@@ -171,7 +186,7 @@ export class Artifact {
       return rejected(e);
     }
   }
-  private async serve(ctx: CallerContext, method: HeadMethod, input: any): Promise<Outcome<unknown>> {
+  private async serve(ctx: CallerContext, method: BrainMethod, input: any): Promise<Outcome<unknown>> {
     const j = this.journal;
     if (method === "create") return this.load(ctx, { state: input.state, timeZone: this.opts.timeZone ?? "UTC" });
     if (!j.meta()) return fail("ArtifactNotFound");

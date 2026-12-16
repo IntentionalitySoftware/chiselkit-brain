@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-head=$(cd "$(dirname "$0")/.." && pwd)
-scratch=${HEAD_FIXTURE:-"$head/.head-fixture"}
+brain=$(cd "$(dirname "$0")/.." && pwd)
+scratch=${BRAIN_FIXTURE:-"$brain/.brain-fixture"}
 repo=$(cd "${1:?pass local Sheet path}" && pwd)
 export CARGO_BUILD_JOBS=1 BINARYEN_CORES=1
 cd "$scratch"
@@ -24,7 +24,7 @@ fi
 cache="$scratch/check/target/m11-upgrade"
 mkdir -p "$cache"
 cd historical/sheets/worker
-ln -sfn "$head/node_modules" node_modules
+ln -sfn "$brain/node_modules" node_modules
 CARGO_TARGET_DIR="$scratch/history-build" npm run build
 mkdir -p "$cache/dist"
 cp dist/* "$cache/dist/"

@@ -21,6 +21,12 @@ export type Written = Revision & {
 };
 export type Write = { requestId: number; baseTx?: string; diffLimit?: number };
 export type Inputs = { clockMs: number; seed: string; timeZone: string };
+export interface Kit<State, Edit, Changes, Checkpoint = State, Previous = Edit[] | null> {
+  version: string;
+  checkpoint(state: State): Checkpoint;
+  restore(checkpoint: Checkpoint): State;
+  apply(state: State, edits: Edit[], inputs: Inputs): Outcome<{ state: State; changes: Changes; previous: Previous }>;
+}
 export interface BackendAdapter {
   version: string;
   apply(state: Json, edits: Json[], inputs: Inputs): Outcome<{ state: Json; edits: Json[]; previous: Json[] | null }>;
@@ -64,7 +70,7 @@ export interface JobExecutor {
   status(key: string): Promise<Outcome<{ progress: number }>>;
   cancel(key: string): Promise<void>;
 }
-export type HeadOptions = {
+export type BrainOptions = {
   backend?: BackendAdapter;
   executor?: JobExecutor;
   migrate?: boolean;
@@ -72,7 +78,7 @@ export type HeadOptions = {
   now?: () => number;
   seed?: () => string;
 };
-export interface Head {
+export interface Brain {
   create(ctx: CallerContext, input: { state: Json }): Promise<Outcome<Revision>>;
   head(ctx: CallerContext): Promise<Outcome<Revision>>;
   read(ctx: CallerContext, input?: { at?: string }): Promise<Outcome<Revision & { state: Json; timeZone: string }>>;

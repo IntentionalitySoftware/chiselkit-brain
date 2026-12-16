@@ -1,12 +1,12 @@
 #!/bin/bash
 set -euo pipefail
-head=$(cd "$(dirname "$0")/.." && pwd)
-scratch=${HEAD_FIXTURE:-"$head/.head-fixture"}
+brain=$(cd "$(dirname "$0")/.." && pwd)
+scratch=${BRAIN_FIXTURE:-"$brain/.brain-fixture"}
 repo=${1:?pass detached Sheet checkout at milestone-12-verified}
 shift
 [[ $(git -C "$repo" rev-parse HEAD) == "$(<"$scratch/SOURCE")" ]]
 gitdir=$(git -C "$repo" rev-parse --absolute-git-dir)
-export PATH="$head/node_modules/.bin:$PATH" M10_BUILT=1
+export PATH="$brain/node_modules/.bin:$PATH" M10_BUILT=1
 run="$scratch/check"
 mkdir -p "$run"/{sheets/worker/src,logs,scripts,target/m5/wasm,crates/engine-core}
 cd "$run"
@@ -14,13 +14,13 @@ for d in tests spec; do
   if [[ ! -d $d ]]; then cp -R "$scratch/$d" .; fi
 done
 cp "$scratch/crates/engine-core/Cargo.toml" crates/engine-core/
-cp "$head/scripts/check-sheets-deploy.py" scripts/
-cp "$head/sheet/RELEASES.md" "$head/tsconfig.json" "$head/package.json" sheets/worker/
-cp "$head/sheet/modules.d.ts" sheets/worker/src/
-printf 'export { Sheets } from "%s/sheet/index.ts"\n' "$head" > sheets/worker/src/index.ts
-ln -sfn "$head/dist" sheets/worker/dist
-ln -sfn "$head/node_modules" sheets/worker/node_modules
-ln -sfn "$head/sheet/engine.wasm" target/m5/wasm/tier3_xlsx.wasm
+cp "$brain/scripts/check-sheets-deploy.py" scripts/
+cp "$brain/sheet/RELEASES.md" "$brain/tsconfig.json" "$brain/package.json" sheets/worker/
+cp "$brain/sheet/modules.d.ts" sheets/worker/src/
+printf 'export { Sheets } from "%s/sheet/index.ts"\n' "$brain" > sheets/worker/src/index.ts
+ln -sfn "$brain/dist" sheets/worker/dist
+ln -sfn "$brain/node_modules" sheets/worker/node_modules
+ln -sfn "$brain/sheet/engine.wasm" target/m5/wasm/tier3_xlsx.wasm
 source "$scratch/scripts/seeds.sh"
 export M11_ORACLE="$scratch/m11-oracle" M11_REFERENCE="$scratch/m11-reference"
 if [[ $# -eq 0 ]]; then

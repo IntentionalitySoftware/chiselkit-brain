@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-scratch=${HEAD_FIXTURE:-"$here/.head-fixture"}
+scratch=${BRAIN_FIXTURE:-"$here/.brain-fixture"}
 sha=ecb707b55a4cb451250d88df5a05d2fd9da8ac9c
 if [[ ! -d "$scratch" ]]; then
   mkdir "$scratch"

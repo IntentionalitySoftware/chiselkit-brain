@@ -1,4 +1,6 @@
-# Head local releases
+# ChiselKit Brain local releases
+
+The Brain rename changes package and TypeScript names only. Reopen the same SQLite directory or Durable Object namespace. Keep the existing class binding for a persisted namespace (a wrapper can re-export `BrainObject` under its configured name). The `head()` RPC, `headTx` conflict field, journal format, and stored engine identity are unchanged. No `migrate` flag is needed for the rename.
 
 ## head-json-v1
 

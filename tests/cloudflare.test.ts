@@ -7,29 +7,29 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import type { Readable } from "node:stream";
 import { build } from "esbuild";
-import { openNodeHead } from "../src/node.ts";
-import type { CallerContext, JobSubmission, JobExecutor } from "../src/index.ts";
+import { openNodeBrain } from "@chiselkit/brain/node";
+import type { CallerContext, JobSubmission, JobExecutor } from "@chiselkit/brain";
 
 const configuration = `using W = import "/workerd/workerd.capnp";
 const config :W.Config = (
   sockets = [(name="http",address="127.0.0.1:0",http=(),service="caller")],
   services = [
     (name="disk",disk=(writable=true)),
-    (name="head",worker=(
+    (name="brain",worker=(
       compatibilityDate="2026-11-01",
-      modules=[(name="head.mjs",esModule=embed "head.mjs")],
+      modules=[(name="brain.mjs",esModule=embed "brain.mjs")],
       bindings=[(name="ARTIFACTS",durableObjectNamespace="TestObject")],
       durableObjectNamespaces=[(className="TestObject",uniqueKey="head-local-smoke",enableSql=true)],
       durableObjectStorage=(localDisk="disk"))),
     (name="caller",worker=(
       compatibilityDate="2026-11-01",
       modules=[(name="caller.mjs",esModule=embed "caller.mjs")],
-      bindings=[(name="HEAD",service=(name="head",entrypoint="HeadService"))]))
+      bindings=[(name="BRAIN",service=(name="brain",entrypoint="BrainService"))]))
   ]
 );`;
 
-test("private HeadService over workerd SQLite agrees with Node on pins, hashes, receipts, fork and deletion", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "head-cloudflare-"));
+test("private BrainService over workerd SQLite agrees with Node on pins, hashes, receipts, fork and deletion", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "brain-cloudflare-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const output = { sha256: "1".repeat(64), mediaType: "image/png", size: 101 };
   const executor: JobExecutor = {
@@ -42,15 +42,15 @@ test("private HeadService over workerd SQLite agrees with Node on pins, hashes, 
     },
     async cancel() {},
   };
-  const local = openNodeHead({ directory: join(dir, "local"), executor });
+  const local = openNodeBrain({ directory: join(dir, "local"), executor });
   t.after(() => local.close());
   const result = await build({
     stdin: {
       resolveDir: process.cwd(),
       contents: `
-      import {HeadObject} from "./src/cloudflare.ts"
-      export {HeadService,default} from "./src/cloudflare.ts"
-      export class TestObject extends HeadObject {
+      import {BrainObject} from "@chiselkit/brain/cloudflare"
+      export {BrainService,default} from "@chiselkit/brain/cloudflare"
+      export class TestObject extends BrainObject {
         constructor(ctx,env) {
           super(ctx,env,{executor:{version:"fake",async status(){return {ok:true,value:{progress:0}}},async cancel(){},async execute() {
             return {ok:true,value:{artifactRefs:[${JSON.stringify(output)}]}}
@@ -64,7 +64,7 @@ test("private HeadService over workerd SQLite agrees with Node on pins, hashes, 
     format: "esm",
     external: ["cloudflare:workers"],
     metafile: true,
-    outfile: join(dir, "head.mjs"),
+    outfile: join(dir, "brain.mjs"),
   });
   assert.ok(Object.keys(result.metafile.inputs).every((k) => !k.includes("sheet/") && !k.includes("node.ts")));
   writeFileSync(join(dir, "config.capnp"), configuration);
@@ -72,7 +72,7 @@ test("private HeadService over workerd SQLite agrees with Node on pins, hashes, 
     join(dir, "caller.mjs"),
     `export default {async fetch(req,env) {
     const {ctx,method,input}=await req.json()
-    return Response.json(await env.HEAD.call(ctx,method,input))
+    return Response.json(await env.BRAIN.call(ctx,method,input))
   }}`,
   );
   const ctx: CallerContext = {
@@ -120,6 +120,10 @@ test("private HeadService over workerd SQLite agrees with Node on pins, hashes, 
   const edit = { edits: [[2]], requestId: 1 };
   const written = await worker.call("apply", edit);
   assert.deepEqual(written, await local.apply(ctx, edit));
+  assert.ok(written.ok);
+  const revision = { ok: true, value: { tx: "1", digest: written.value.digest, engine: "head-json-v1" } };
+  assert.deepEqual(await local.head(ctx), revision);
+  assert.deepEqual(await worker.call("head"), revision);
   const request: JobSubmission = {
     kind: "frame",
     mode: "sync",
@@ -142,6 +146,7 @@ test("private HeadService over workerd SQLite agrees with Node on pins, hashes, 
   await worker.stop();
   worker = await serve();
   assert.deepEqual(await worker.call("apply", edit), written);
+  assert.deepEqual(await worker.call("head"), revision);
   assert.deepEqual(await worker.call("jobStatus", { key: job.value.key }), job);
   assert.equal((await worker.call("create", { state: [] }, target)).code, "Deleted");
 });

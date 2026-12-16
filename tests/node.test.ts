@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { spawnSync } from "node:child_process";
-import { openNodeHead } from "../src/node.ts";
+import { openNodeBrain } from "@chiselkit/brain/node";
 import {
   hash,
   replacementBackend,
@@ -14,7 +14,7 @@ import {
   type JobSubmission,
   type MediaRef,
   type Outcome,
-} from "../src/index.ts";
+} from "@chiselkit/brain";
 
 function context(artifact = "timeline"): CallerContext {
   return {
@@ -55,7 +55,7 @@ function frame(rev: { tx: string; digest: string }): JobSubmission {
   };
 }
 function temp(t: { after: (cleanup: () => void) => void }) {
-  const dir = mkdtempSync(join(tmpdir(), "head-runtime-"));
+  const dir = mkdtempSync(join(tmpdir(), "brain-runtime-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -73,8 +73,8 @@ function inspect(directory: string, step: (db: DatabaseSync) => void) {
 
 test("cold replay, conflict, changes, exact receipts, historical fork and permanent deletion", async (t) => {
   const directory = temp(t);
-  let h = openNodeHead({ directory });
-  assert.throws(() => openNodeHead({ directory }), /exclusive ownership/);
+  let h = openNodeBrain({ directory });
+  assert.throws(() => openNodeBrain({ directory }), /exclusive ownership/);
   const ctx = context();
   refused(await h.create({ ...ctx, issuedAt: ctx.issuedAt - 30001 }, { state: 0 }), "InvalidContext");
   unwrap(await h.create(ctx, { state: 0 }));
@@ -99,7 +99,7 @@ test("cold replay, conflict, changes, exact receipts, historical fork and perman
   crossing.forEach((r) => refused(r, "ArtifactExists"));
   unwrap(await h.destroy(ctx));
   await h.close();
-  h = openNodeHead({ directory });
+  h = openNodeBrain({ directory });
   refused(await h.create(ctx, { state: 0 }), "Deleted");
   assert.deepEqual(unwrap(await h.fork(ctx, fork)), copy);
   assert.equal(unwrap(await h.read(target)).state, 1);
@@ -109,7 +109,7 @@ test("cold replay, conflict, changes, exact receipts, historical fork and perman
 test("a process exit during execution leaves a resumable durable claim and stable key", async (t) => {
   const directory = temp(t);
   const ctx = context();
-  const init = openNodeHead({ directory });
+  const init = openNodeBrain({ directory });
   const input = frame(unwrap(await init.create(ctx, { state: 0 })));
   await init.close();
   const processResult = spawnSync(
@@ -118,9 +118,9 @@ test("a process exit during execution leaves a resumable durable claim and stabl
       "--input-type=module",
       "-e",
       `
-    import { openNodeHead } from "./src/node.ts";
+    import { openNodeBrain } from "@chiselkit/brain/node";
     import { writeSync } from "node:fs";
-    const h = openNodeHead({directory:${JSON.stringify(directory)},executor:{
+    const h = openNodeBrain({directory:${JSON.stringify(directory)},executor:{
       version:"crash-test", async execute(req) { writeSync(1,req.key); process.exit(23) }
     }});
     await h.submitJob(${JSON.stringify(ctx)},${JSON.stringify(input)});
@@ -141,11 +141,11 @@ test("a process exit during execution leaves a resumable durable claim and stabl
       return { ok: true, value: { artifactRefs: [output] } };
     },
   };
-  const recovered = openNodeHead({ directory, executor });
+  const recovered = openNodeBrain({ directory, executor });
   assert.equal(unwrap(await recovered.jobStatus(ctx, { key })).status, "running");
   unwrap(await recovered.resumeJob(ctx, { key }));
   await recovered.close();
-  const last = openNodeHead({ directory, executor });
+  const last = openNodeBrain({ directory, executor });
   assert.equal(unwrap(await last.submitJob(ctx, input)).status, "completed");
   assert.equal(calls, 1);
   await last.close();
@@ -158,7 +158,7 @@ test("a process exit during execution leaves a resumable durable claim and stabl
 test("multi-part receipts survive restart without reapplying the write", async (t) => {
   const directory = temp(t);
   const ctx = context();
-  let h = openNodeHead({ directory });
+  let h = openNodeBrain({ directory });
   const content = "A".repeat(2_050_000);
   const edit = { requestId: 1, edits: ["B".repeat(2_050_000)] };
   unwrap(await h.create(ctx, { state: content }));
@@ -169,7 +169,7 @@ test("multi-part receipts survive restart without reapplying the write", async (
     assert.equal(row?.n, 2);
     assert.equal(row?.bytes, 4_000_000);
   });
-  h = openNodeHead({ directory });
+  h = openNodeBrain({ directory });
   assert.deepEqual(unwrap(await h.apply(ctx, edit)), first);
   assert.equal(unwrap(await h.head(ctx)).tx, "1");
   await h.close();
@@ -189,7 +189,7 @@ test("destroy races a late result without writing anything back into the tombsto
       return { ok: true, value: { artifactRefs: [output] } };
     },
   };
-  const h = openNodeHead({ directory, executor });
+  const h = openNodeBrain({ directory, executor });
   const input = frame(unwrap(await h.create(ctx, { state: 0 })));
   const job = h.submitJob(ctx, input);
   await started.promise;
@@ -197,7 +197,7 @@ test("destroy races a late result without writing anything back into the tombsto
   finish.resolve();
   refused(await job, "Deleted");
   await h.close();
-  const next = openNodeHead({ directory, executor });
+  const next = openNodeBrain({ directory, executor });
   refused(await next.submitJob(ctx, input), "Deleted");
   await next.close();
   for (const file of readdirSync(directory)) {
@@ -210,7 +210,7 @@ test("destroy races a late result without writing anything back into the tombsto
 test("JSON snapshot digest fallback and explicit engine migration", async (t) => {
   const directory = temp(t);
   const ctx = context();
-  let h = openNodeHead({ directory });
+  let h = openNodeBrain({ directory });
   unwrap(await h.create(ctx, { state: 0 }));
   for (let i = 1; i <= 65; i++) unwrap(await h.apply(ctx, { requestId: i, edits: [i] }));
   await h.close();
@@ -219,7 +219,7 @@ test("JSON snapshot digest fallback and explicit engine migration", async (t) =>
     db.prepare("UPDATE snapshot_parts SET bytes=?").run(Buffer.from('{"timeZone":"UTC","state":-1}'));
     db.exec("UPDATE snapshots SET value_digest='invalid'");
   });
-  h = openNodeHead({ directory });
+  h = openNodeBrain({ directory });
   assert.equal(unwrap(await h.read(ctx, { at: "63" })).state, 63);
   assert.equal(unwrap(await h.read(ctx)).state, 65);
   await h.close();
@@ -230,10 +230,10 @@ test("JSON snapshot digest fallback and explicit engine migration", async (t) =>
       return { ok: true as const, value: { state: edits[0] + 1, edits, previous: null } };
     },
   };
-  h = openNodeHead({ directory, backend });
+  h = openNodeBrain({ directory, backend });
   refused(await h.read(ctx), "EngineMismatch");
   await h.close();
-  h = openNodeHead({ directory, backend, migrate: true });
+  h = openNodeBrain({ directory, backend, migrate: true });
   assert.equal(unwrap(await h.read(ctx)).state, 66);
   assert.equal(unwrap(await h.apply(ctx, { requestId: 65, edits: [65] })).tx, "65");
   await h.close();
@@ -253,7 +253,7 @@ test("stable pinned plans, per-tenant cache, revision and content boundaries, pe
       return { ok: true, value: { artifactRefs: [output] } };
     },
   };
-  let h = openNodeHead({ directory, executor });
+  let h = openNodeBrain({ directory, executor });
   const input = frame(unwrap(await h.create(ctx, { state: { media } })));
   unwrap(await h.apply(ctx, { requestId: 1, edits: [{}] }));
   const results = await Promise.all([h.submitJob(ctx, input), h.submitJob(ctx, { ...input, plan: { d: 24, n: 1 } })]);
@@ -278,7 +278,7 @@ test("stable pinned plans, per-tenant cache, revision and content boundaries, pe
   assert.equal(separate.planHash, result.planHash);
   assert.equal(calls, 2);
   await h.close();
-  h = openNodeHead({ directory, executor });
+  h = openNodeBrain({ directory, executor });
   assert.deepEqual(unwrap(await h.submitJob(ctx, { ...input, requestId: 2 })), result);
   assert.equal(calls, 2);
   await h.close();
@@ -291,7 +291,7 @@ test("async progress and cancellation do not lock writes; late completion is fen
   const release = Promise.withResolvers<void>();
   let cancelled = false;
   let progress = 0.45;
-  const h = openNodeHead({
+  const h = openNodeBrain({
     directory,
     executor: {
       version: "fake",
@@ -320,7 +320,7 @@ test("async progress and cancellation do not lock writes; late completion is fen
   assert.ok(cancelled);
   release.resolve();
   await h.close();
-  const reopened = openNodeHead({ directory });
+  const reopened = openNodeBrain({ directory });
   const end = unwrap(await reopened.jobStatus(ctx, { key }));
   assert.equal(end.status, "cancelled");
   assert.equal(end.artifactRefs, undefined);
@@ -340,21 +340,21 @@ test("retryable export failures are redacted, explicitly resumable, and version-
         : { ok: true, value: { artifactRefs: [output] } };
     },
   };
-  let h = openNodeHead({ directory, executor });
+  let h = openNodeBrain({ directory, executor });
   const input = frame(unwrap(await h.create(ctx, { state: 0 })));
   const result = unwrap(await h.submitJob(ctx, { ...input, kind: "export" }));
   assert.deepEqual(result.error, { code: "IOError", retryable: true });
   await h.close();
   inspect(directory, (db) => assert.doesNotMatch(String(db.prepare("SELECT data FROM jobs").get()?.data), /private/));
   const key = result.key;
-  h = openNodeHead({ directory, executor: { ...executor, version: "2" } });
+  h = openNodeBrain({ directory, executor: { ...executor, version: "2" } });
   refused(await h.resumeJob(ctx, { key }), "BackendMismatch");
   await h.close();
   failed = false;
-  h = openNodeHead({ directory, executor });
+  h = openNodeBrain({ directory, executor });
   unwrap(await h.resumeJob(ctx, { key }));
   await h.close();
-  h = openNodeHead({ directory });
+  h = openNodeBrain({ directory });
   assert.equal(unwrap(await h.jobStatus(ctx, { key })).status, "completed");
   assert.equal(await hash({ a: 1, b: 2 }), await hash({ b: 2, a: 1 }));
   await h.close();
@@ -365,7 +365,7 @@ test("semantic executor versions separate the durable cache", async (t) => {
   const ctx = context();
   let calls = 0;
   const host = (version: string) =>
-    openNodeHead({
+    openNodeBrain({
       directory,
       executor: {
         ...control,
