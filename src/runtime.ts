@@ -31,15 +31,47 @@ import type {
 export function jsonBackend<S, E extends Json, C extends Json[], P extends Json, I extends Json[] | null>(
   kit: Kit<S, E, C, P, I>,
 ): BackendAdapter {
-  return {
+  const backend: BackendAdapter = {
     version: kit.version,
-    apply(checkpoint, edits, inputs) {
-      const result = kit.apply(kit.restore(checkpoint as P), edits as E[], inputs);
+    apply(checkpoint, edits, inputs, options) {
+      const result = kit.apply(kit.restore(checkpoint as P), edits as E[], inputs, options);
       if (!result.ok) return result;
-      const { state, changes, previous } = result.value;
-      return ok({ state: kit.checkpoint(state), edits: changes, previous });
+      const { state, changes, previous, counts, truncated } = result.value;
+      return ok({
+        state: kit.checkpoint(state),
+        edits: changes,
+        previous,
+        ...(counts === undefined ? {} : { counts }),
+        ...(truncated === undefined ? {} : { truncated }),
+      });
     },
   };
+  const { describe, trace, verifyIntegrity } = kit;
+  if (describe) backend.describe = (checkpoint, budget) => describe.call(kit, kit.restore(checkpoint as P), budget);
+  if (trace) backend.trace = (checkpoint, query) => trace.call(kit, kit.restore(checkpoint as P), query);
+  if (verifyIntegrity)
+    backend.verifyIntegrity = (checkpoint) => verifyIntegrity.call(kit, kit.restore(checkpoint as P));
+  return backend;
+}
+
+function settle(value: Json | Outcome<Json>): Outcome<Json> {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const keys = Object.keys(value).sort().join(",");
+    const v = value as Record<string, unknown>;
+    if (v.ok === true && keys === "ok,value") return ok(v.value as Json);
+    if (
+      v.ok === false &&
+      typeof v.code === "string" &&
+      typeof v.message === "string" &&
+      (keys === "code,message,ok" ||
+        (keys === "code,details,message,ok" &&
+          !!v.details &&
+          typeof v.details === "object" &&
+          !Array.isArray(v.details)))
+    )
+      return value as Outcome<Json>;
+  }
+  return ok(value as Json);
 }
 
 export const replacementBackend: BackendAdapter = {
@@ -229,21 +261,24 @@ export class Artifact {
       }
       case "describe": {
         requireValid(Number.isSafeInteger(input.budget) && input.budget > 0 && input.budget <= 100000);
-        const info = this.backend.describe?.(structuredClone(session.state), input.budget) ?? {
-          tx,
-          engine: this.backend.version,
-        };
-        return utf8.encode(canonical(info)).length <= input.budget ? ok(info) : fail("BudgetExceeded");
+        const info = settle(
+          this.backend.describe?.(structuredClone(session.state), input.budget) ?? {
+            tx,
+            engine: this.backend.version,
+          },
+        );
+        if (!info.ok) return info;
+        return utf8.encode(canonical(info.value)).length <= input.budget ? info : fail("BudgetExceeded");
       }
       case "verifyIntegrity":
-        return ok(
+        return settle(
           this.backend.verifyIntegrity?.(structuredClone(session.state)) ?? {
             valid: (await hash(session)) === id.value_digest,
           },
         );
       case "trace":
         return this.backend.trace
-          ? ok(this.backend.trace(structuredClone(session.state), input.query))
+          ? settle(this.backend.trace(structuredClone(session.state), input.query))
           : fail("Unsupported");
       case "changesSince":
         return j.changesSince(txNumber(input.tx), head);
@@ -271,20 +306,36 @@ export class Artifact {
         const inputs: Inputs = { clockMs: this.opts.now(), seed: this.opts.seed(), timeZone: session.timeZone };
         const delta = canonical({ edits, inputs });
         requireValid(utf8.encode(delta).length <= LIMITS.maxDeltaBytes, "DeltaTooLarge");
-        const applied = this.backend.apply(structuredClone(session.state), edits, inputs);
+        const applied = this.backend.apply(
+          structuredClone(session.state),
+          edits,
+          inputs,
+          input.diffLimit === undefined ? {} : { diffLimit: input.diffLimit },
+        );
         if (!applied.ok) return applied;
+        const domain = applied.value.counts;
+        requireValid(
+          domain === undefined ||
+            (!!domain &&
+              typeof domain === "object" &&
+              Object.getPrototypeOf(domain) === Object.prototype &&
+              Object.values(domain).every((n) => Number.isSafeInteger(n) && n >= 0)),
+          "InvalidBackendResult",
+        );
+        requireValid(applied.value.truncated === undefined || applied.value.truncated === true, "InvalidBackendResult");
         const next = { state: applied.value.state, timeZone: session.timeZone };
         requireValid(utf8.encode(canonical(next)).length <= LIMITS.maxDeltaBytes, "ResultTooLarge");
         const digest = await hash(next);
         const seq = live.head + 1;
         const changes = { tx: String(seq - 1), edits: applied.value.edits };
         const items = changes.edits.length;
-        const truncated = items > (input.diffLimit ?? LIMITS.maxChangeItems);
+        const truncated = items > (input.diffLimit ?? LIMITS.maxChangeItems) || applied.value.truncated === true;
         const written: Written = {
           tx: changes.tx,
           engine: this.backend.version,
           digest,
           counts: { edits: items },
+          ...(domain === undefined ? {} : { domainCounts: { ...domain } }),
           previous: applied.value.previous,
           changes: truncated ? null : changes,
           ...(truncated ? { truncated: true } : {}),

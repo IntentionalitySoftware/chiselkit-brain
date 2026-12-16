@@ -7,7 +7,8 @@ Local prototype (not a published package). The shared ChiselKit standard governs
 One kit operates on one document. Call the kit directly with a state, edits and explicit inputs, or let Brain supply those inputs and record the same domain operation. The host decides which mode to use, authenticates people and sets permissions. Direct use needs no Brain installation, caller context, durable store, network service or job executor. It does **not** inherit Brain's retries, history or recovery. With Brain, its journal is the single committed history; a kit session is disposable working state.
 
 * **Structural contract.** Implement `Kit` below in the domain package without importing Brain. Check assignability at the integration boundary. `checkpoint` captures a detached, restorable image; `restore` returns an independent state. Both expect valid, compatible data. `apply` is synchronous and deterministic for a given state, ordered edits, clock, seed and zone. Return a typed failure or the resulting state, actual domain changes and inverse (or null if unavailable). State can be a mutable session: use the returned state and keep checkpoints, not aliases, for branching. Version incompatible changes explicitly. Domain reads, plans, import/export and resource lifetimes stay domain-specific.
-* **JSON adaptation.** Only the host imports `jsonBackend(kit)`. Pass the result as `backend` to Node or the DO constructor; inject `now`, `seed`, `timeZone` and, for jobs, `executor`. Call `create(ctx, { state: kit.checkpoint(initial) })`; `read` returns the checkpoint in `value.state`. Both live edits and journal replay restore the checkpoint, call the same kit and checkpoint the result. Input edits are journaled; the **output** change array becomes `changes.edits`, not a copy of the command. Inverse edits become `previous`. Usual response bounds apply. Validate incoming checkpoints before create and edits at the kit or host boundary; generics do not validate wire data. Use canonical JSON-compatible values and stable versions. The bridge does not synthesize a revert transition, trace or other domain capabilities; the existing `BackendAdapter` extension points remain available.
+* **JSON adaptation.** Only the host imports `jsonBackend(kit)`. Pass the result as `backend` to Node or the DO constructor; inject `now`, `seed`, `timeZone` and, for jobs, `executor`. Call `create(ctx, { state: kit.checkpoint(initial) })`; `read` returns the checkpoint in `value.state`. Both live edits and journal replay restore the checkpoint, call the same kit and checkpoint the result. Input edits are journaled; the **output** change array becomes `changes.edits`, not a copy of the command. Inverse edits become `previous`. Usual response bounds apply. Validate incoming checkpoints before create and edits at the kit or host boundary; generics do not validate wire data. Use canonical JSON-compatible values and stable versions. The bridge forwards the kit's optional `describe`, `trace` and `verifyIntegrity` (restore, then call) and defines each only when the kit does; it does not synthesize a revert transition or other domain capabilities, and the existing `BackendAdapter` extension points remain available.
+* **Adapter extensions (optional, additive).** On live `apply` and `revertTo`, Brain passes `{ diffLimit }` as the fourth argument (`{}` when absent); replay passes none. `diffLimit` is a response hint only: it must not change the resulting state, and `edits` must remain the complete change array that Brain retains for `changesSince`. The adapter may return `counts` (non-negative safe integers, surfaced as `Written.domainCounts`) and `truncated: true`; invalid values are refused as `InvalidBackendResult` without writing. `Written.truncated` is set when Brain's own item limit or the adapter says so, and `changes` is then `null`; `counts.edits` always counts the full retained array. The request fingerprint already includes `diffLimit`, so retries return the original receipt. `describe`, `trace` and `verifyIntegrity` may return an `Outcome`: exactly `{ok:true,value}` is unwrapped, and exactly `{ok:false,code:string,message:string}` with optional object `details` is returned as the failure. Any other value, including a near match with extra keys, is bare JSON and wrapped in `ok` as before. `describe`'s budget applies to the unwrapped value. Adapters without these fields produce byte-identical receipts and stored rows.
 * **Stateful Sheet.** `createSheetKit(compiledModule)` in `sheet/kit.ts` provides create, checkpoint, restore, apply, digest, range read and close for a workbook started empty. It shares `sheet/wasm.ts` and the ABI 1 `apply2` operation with the hosted Sheet adapter, not a JSON translation of the workbook. Pass decimal seed strings in the engine's supported 63-bit range. Time zone is set at create and subsequently belongs to workbook state; change it by edit. The direct caller owns each session, closes it, and restores from its own checkpoint after a trap or poisoned session. Non-edit helpers can throw on invalid handles or images. Hosted Sheet keeps the existing release-specific RPC, inputs, limits, conflict handling, journal deltas and session recycling.
 * **Conformance.** In `tests/conformance.ts`, `assertEditParity` restores a detached checkpoint, checks initial observations against a separately initialized hosted document, applies cloned edits with the same inputs, and compares observations, changes and inverse or the typed refusal plus unchanged state. Supply meaningful domain observations and check expected values independently. Test host-only recovery and retries separately. This pattern is a target for other kits, not evidence that every kit already conforms.
 
@@ -89,26 +90,42 @@ export type Written = Revision & {
   changes: ChangeSet | null;
   previous: Json[] | null;
   counts: { edits: number };
+  domainCounts?: Record<string, number>;
   truncated?: true;
 };
 export type Write = { requestId: number; baseTx?: string; diffLimit?: number };
 export type Inputs = { clockMs: number; seed: string; timeZone: string };
+export type ApplyOptions = { diffLimit?: number };
+export type DomainSummary = { counts?: Record<string, number>; truncated?: true };
 export interface Kit<State, Edit, Changes, Checkpoint = State, Previous = Edit[] | null> {
   version: string;
   checkpoint(state: State): Checkpoint;
   restore(checkpoint: Checkpoint): State;
-  apply(state: State, edits: Edit[], inputs: Inputs): Outcome<{ state: State; changes: Changes; previous: Previous }>;
+  apply(
+    state: State,
+    edits: Edit[],
+    inputs: Inputs,
+    options?: ApplyOptions,
+  ): Outcome<{ state: State; changes: Changes; previous: Previous } & DomainSummary>;
+  describe?(state: State, budget: number): Json | Outcome<Json>;
+  verifyIntegrity?(state: State): Json | Outcome<Json>;
+  trace?(state: State, query: Json): Json | Outcome<Json>;
 }
 export function jsonBackend<S, E extends Json, C extends Json[], P extends Json, I extends Json[] | null>(
   kit: Kit<S, E, C, P, I>,
 ): BackendAdapter;
 export interface BackendAdapter {
   version: string;
-  apply(state: Json, edits: Json[], inputs: Inputs): Outcome<{ state: Json; edits: Json[]; previous: Json[] | null }>;
+  apply(
+    state: Json,
+    edits: Json[],
+    inputs: Inputs,
+    options?: ApplyOptions,
+  ): Outcome<{ state: Json; edits: Json[]; previous: Json[] | null } & DomainSummary>;
   transition?(state: Json, target: Json): Json[];
-  describe?(state: Json, budget: number): Json;
-  verifyIntegrity?(state: Json): Json;
-  trace?(state: Json, query: Json): Json;
+  describe?(state: Json, budget: number): Json | Outcome<Json>;
+  verifyIntegrity?(state: Json): Json | Outcome<Json>;
+  trace?(state: Json, query: Json): Json | Outcome<Json>;
 }
 export type MediaRef = { sha256: string; mediaType: string; size: number };
 export type JobSubmission = {
