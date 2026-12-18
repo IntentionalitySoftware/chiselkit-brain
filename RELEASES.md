@@ -4,7 +4,7 @@ The Brain rename changes package and TypeScript names only. Reopen the same SQLi
 
 ## RPC surface check
 
-No RPC method was added or removed, and the wire format, `head()`, `headTx`, journal and stored identity are unchanged. `BrainObject` and `WorkbookObject` keep their storage in `#private` fields (instance fields were already unreachable over RPC). `markTombstone` and `tombstonePin` now throw unless the Durable Object was addressed by a `tombstone:` name, and `call`/`fork` throw on such a registry; previously a namespace-binding holder could tombstone a live artifact under a foreign pin (`TenantMismatch` from then on) or wedge a registry by opening an artifact in it. Brain and Sheet always address objects by name, and the registry, destroy and Deleted paths are unchanged. A host that addresses Brain objects with `idFromString` or `newUniqueId` gets no name in `ctx.id`, so its registry calls now fail; use `getByName`.
+No RPC method was added or removed, and the wire format, `head()`, `headTx`, journal and stored identity are unchanged. `BrainObject` and `WorkbookObject` keep their storage in `#private` fields (instance fields were already unreachable over RPC). `markTombstone` and `tombstonePin` now throw on an object named as an artifact, and `call`/`fork` throw on an object named `tombstone:`. When `ctx.id.name` is undefined, the registry calls throw only if the object holds artifact tables. Previously, anyone holding the namespace binding could tombstone a live artifact under a foreign pin, after which every call returned `TenantMismatch`, or wedge a registry by opening an artifact in it. Registry, destroy and `Deleted` behaviour is unchanged, including when `ctx.id.name` is missing. No storage is added.
 
 ## Job-only path guard
 

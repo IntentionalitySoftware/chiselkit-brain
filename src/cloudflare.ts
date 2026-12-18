@@ -15,8 +15,14 @@ export function cloudflareStorage(ctx: DurableObjectState, registry: StorageAdap
     registry,
   };
 }
+function holdsArtifact(ctx: DurableObjectState) {
+  return ctx.storage.sql
+    .exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name<>'tombstone' AND name NOT GLOB '_cf_*' LIMIT 1")
+    .toArray().length > 0;
+}
 export function tombstoneRegistry(ctx: DurableObjectState, registry: boolean) {
-  if ((ctx.id.name?.startsWith("tombstone:") ?? false) !== registry)
+  const name = ctx.id.name;
+  if (name === undefined ? registry && holdsArtifact(ctx) : name.startsWith("tombstone:") !== registry)
     throw new Error(registry ? "not a tombstone registry" : "a tombstone registry holds no artifact");
 }
 

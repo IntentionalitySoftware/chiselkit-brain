@@ -49,9 +49,10 @@ export default {
 `;
 
 const caller = `export default { async fetch(req, env) {
-  const { target, key, name, args } = await req.json();
+  const { target, key, name, args, nameless } = await req.json();
   if (target === "PROBE") return env.PROBE.fetch("http://probe/");
-  const stub = key === undefined ? env[target] : env[target].getByName(key);
+  const ns = env[target];
+  const stub = key === undefined ? ns : nameless ? ns.get(ns.idFromString(ns.idFromName(key).toString())) : ns.getByName(key);
   try { return Response.json({ value: (await stub[name](...args)) ?? null }); }
   catch (error) { return Response.json({ error: String(error) }); }
 } };`;
@@ -98,22 +99,29 @@ test("every RPC-reachable Brain and Sheet class exposes exactly its allow-list o
   writeFileSync(join(dir, "engine.wasm"), new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
   writeFileSync(join(dir, "caller.mjs"), caller);
   writeFileSync(join(dir, "config.capnp"), configuration);
-  const child = spawn(resolve("node_modules/.bin/workerd"), ["serve", "config.capnp", "-d", `disk=${dir}`, "--control-fd", "3"], {
-    cwd: dir,
-    stdio: ["ignore", "ignore", "inherit", "pipe"],
-  });
-  t.after(async () => {
-    const ended = once(child, "exit");
-    child.kill();
-    await ended;
-  });
-  const port = await Promise.race([
-    once(child.stdio[3] as Readable, "data").then(([data]) => JSON.parse(String(data)).port),
-    once(child, "exit").then(() => 0),
-  ]);
-  assert.ok(port);
-  const rpc = async (target: string, name: string, args: unknown[] = [], key?: string): Promise<any> =>
-    (await fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: JSON.stringify({ target, key, name, args }) })).json();
+  let stop = async () => {};
+  let port = 0;
+  const serve = async () => {
+    await stop();
+    const child = spawn(resolve("node_modules/.bin/workerd"), ["serve", "config.capnp", "-d", `disk=${dir}`, "--control-fd", "3"], {
+      cwd: dir,
+      stdio: ["ignore", "ignore", "inherit", "pipe"],
+    });
+    stop = async () => {
+      const ended = once(child, "exit");
+      child.kill();
+      await ended;
+    };
+    port = await Promise.race([
+      once(child.stdio[3] as Readable, "data").then(([data]) => JSON.parse(String(data)).port),
+      once(child, "exit").then(() => 0),
+    ]);
+    assert.ok(port);
+  };
+  t.after(() => stop());
+  await serve();
+  const rpc = async (target: string, name: string, args: unknown[] = [], key?: string, nameless = false): Promise<any> =>
+    (await fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: JSON.stringify({ target, key, name, args, nameless }) })).json();
 
   const found: Record<string, string[]> = await rpc("PROBE", "");
   assert.deepEqual(found.Leaky, ["call", "helper"], "the check sees a TypeScript private method and not a #private one");
@@ -167,4 +175,25 @@ test("every RPC-reachable Brain and Sheet class exposes exactly its allow-list o
     value: { organization: "o", canvas: "c", artifact: gone.workbook },
   });
   assert.equal((await rpc("SHEETS", "head", [gone, {}])).value.code, "Deleted");
+
+  // ctx.id.name is fixed by whichever stub wakes the object: after a cold wake through idFromString
+  // it stays undefined, even for later getByName calls. Without a name the object's own storage
+  // decides: registry calls are refused once it holds artifact tables, so destroy keeps working.
+  const kept = await rpc("BRAIN", "call", [ctx("kept"), "create", { state: [] }]);
+  assert.equal(kept.value.ok, true);
+  assert.equal((await rpc("BRAIN", "call", [ctx("doomed"), "create", { state: [] }])).value.ok, true);
+  await serve();
+  assert.match((await rpc("ARTIFACTS", "markTombstone", [pin], "artifact:kept", true)).error, /not a tombstone registry/);
+  assert.match((await rpc("ARTIFACTS", "tombstonePin", [], "artifact:kept", true)).error, /not a tombstone registry/);
+  assert.deepEqual((await rpc("BRAIN", "call", [ctx("kept"), "head", {}])).value, kept.value);
+  assert.deepEqual(await rpc("ARTIFACTS", "tombstonePin", [], "tombstone:doomed", true), { value: null });
+  assert.deepEqual(await rpc("BRAIN", "call", [ctx("doomed"), "destroy", {}]), { value: { ok: true, value: { destroyed: true } } });
+  assert.deepEqual(await rpc("ARTIFACTS", "tombstonePin", [], "tombstone:doomed", true), {
+    value: { organization: "o", canvas: "c", artifact: "doomed" },
+  });
+  assert.equal((await rpc("BRAIN", "call", [ctx("doomed"), "head", {}])).value.code, "Deleted");
+  const dropped = { ...sheet, workbook: "wb_" + "3".repeat(32) };
+  assert.deepEqual(await rpc("WORKBOOKS", "tombstonePin", [], "tombstone:" + dropped.workbook, true), { value: null });
+  assert.deepEqual(await rpc("SHEETS", "destroy", [dropped, {}]), { value: { ok: true, value: { destroyed: true } } });
+  assert.equal((await rpc("SHEETS", "head", [dropped, {}])).value.code, "Deleted");
 });
