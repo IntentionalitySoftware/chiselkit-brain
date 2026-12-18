@@ -15,17 +15,21 @@ export function cloudflareStorage(ctx: DurableObjectState, registry: StorageAdap
     registry,
   };
 }
+export function tombstoneRegistry(ctx: DurableObjectState, registry: boolean) {
+  if ((ctx.id.name?.startsWith("tombstone:") ?? false) !== registry)
+    throw new Error(registry ? "not a tombstone registry" : "a tombstone registry holds no artifact");
+}
 
 interface Env {
   ARTIFACTS: DurableObjectNamespace<BrainObject>;
 }
 export class BrainObject extends DurableObject<Env> {
-  private store: StorageAdapter;
-  private artifact: Artifact;
+  #store: StorageAdapter;
+  #artifact: Artifact;
   constructor(ctx: DurableObjectState, env: Env, options: BrainOptions = {}) {
     super(ctx, env);
-    this.store = cloudflareStorage(ctx, (id) => env.ARTIFACTS.getByName("tombstone:" + id));
-    this.artifact = new Artifact(this.store, {
+    this.#store = cloudflareStorage(ctx, (id) => env.ARTIFACTS.getByName("tombstone:" + id));
+    this.#artifact = new Artifact(this.#store, {
       now: Date.now,
       seed: () => crypto.randomUUID(),
       ...options,
@@ -33,15 +37,18 @@ export class BrainObject extends DurableObject<Env> {
     });
   }
   async call(ctx: CallerContext, method: BrainMethod, input: unknown): Promise<Outcome<unknown>> {
-    return this.artifact.call(ctx, method, input, (source, m, i) =>
+    tombstoneRegistry(this.ctx, false);
+    return this.#artifact.call(ctx, method, input, (source, m, i) =>
       this.env.ARTIFACTS.getByName("artifact:" + source.artifact).call(source, m, i),
     );
   }
   async markTombstone(pin: Pin) {
-    return mark(this.store, pin);
+    tombstoneRegistry(this.ctx, true);
+    return mark(this.#store, pin);
   }
   async tombstonePin() {
-    return stone(this.store);
+    tombstoneRegistry(this.ctx, true);
+    return stone(this.#store);
   }
 }
 export class BrainService extends WorkerEntrypoint<Env> {
