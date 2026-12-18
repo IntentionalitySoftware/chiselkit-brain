@@ -17,7 +17,7 @@ import {
   type Outcome,
   type Input,
 } from "./backend.ts";
-import { cloudflareStorage } from "../src/cloudflare.ts";
+import { cloudflareStorage, tombstoneRegistry } from "../src/cloudflare.ts";
 import { mark, stone } from "../src/lifecycle.ts";
 import type { Pin, StorageAdapter } from "../src/ports.ts";
 function seed(): string {
@@ -122,25 +122,29 @@ export class Sheets extends WorkerEntrypoint<Env> implements C.SheetsContract {
 // ---------------------------------------------------------------------------
 
 export class WorkbookObject extends DurableObject<Env> {
-  private readonly store: StorageAdapter;
-  private readonly backend: SheetBackend;
+  readonly #store: StorageAdapter;
+  readonly #backend: SheetBackend;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.store = cloudflareStorage(ctx, (id) => env.WORKBOOKS.getByName("tombstone:" + id));
-    this.backend = new SheetBackend(this.store, seed, Date.now, env.HOST);
+    this.#store = cloudflareStorage(ctx, (id) => env.WORKBOOKS.getByName("tombstone:" + id));
+    this.#backend = new SheetBackend(this.#store, seed, Date.now, env.HOST);
   }
   async markTombstone(pin: Pin) {
-    return mark(this.store, pin);
+    tombstoneRegistry(this.ctx, true);
+    return mark(this.#store, pin);
   }
   async tombstonePin() {
-    return stone(this.store);
+    tombstoneRegistry(this.ctx, true);
+    return stone(this.#store);
   }
   async call(method: Method, ctx: Context, input: Input): Promise<Outcome> {
-    return this.backend.call(method, ctx, input) as Promise<Outcome>;
+    tombstoneRegistry(this.ctx, false);
+    return this.#backend.call(method, ctx, input) as Promise<Outcome>;
   }
   async fork(ctx: Context, input: Input): Promise<Outcome> {
+    tombstoneRegistry(this.ctx, false);
     const source = input.source as Context;
-    return this.backend.fork(ctx, input, async () => {
+    return this.#backend.fork(ctx, input, async () => {
       const stub = this.env.WORKBOOKS.getByName(source.workbook);
       return stub.call("forkSource" as Method, source, input.at === undefined ? {} : { at: input.at });
     }) as Promise<Outcome>;
