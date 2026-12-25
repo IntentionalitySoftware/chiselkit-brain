@@ -148,7 +148,7 @@ export class Artifact {
   constructor(storage: StorageAdapter, options: RuntimeOptions) {
     this.opts = options;
     this.backend = options.backend ?? replacementBackend;
-    this.journal = new Journal(storage, sessions(this.backend));
+    this.journal = new Journal(storage, sessions(this.backend), { compressDeltas: true });
     this.life = new Lifecycle(this.journal, () => {
       this.cached = undefined;
     });
@@ -287,7 +287,7 @@ export class Artifact {
         const rid = input.requestId;
         request(rid);
         const fingerprint = await hash({ method, input });
-        const prior = j.receipt(rid);
+        const prior = await j.receipt(rid);
         if (prior) return prior.edits === fingerprint ? ok(JSON.parse(prior.result)) : fail("RequestMismatch");
         if (input.baseTx !== undefined && txNumber(input.baseTx) !== head) return fail("Conflict", { headTx: tx });
         if (input.diffLimit !== undefined) requireValid(Number.isSafeInteger(input.diffLimit) && input.diffLimit >= 0);

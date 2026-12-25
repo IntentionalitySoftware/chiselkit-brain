@@ -26,13 +26,14 @@ flowchart LR
 
 The host stays in charge of who the user is, what they may do, where data lives and where heavy work runs. Brain takes the time, random seed and time zone from the host so that replaying the journal gives the same result.
 
-There are three entry points in one package:
+There are four entry points in one package:
 
 | Import | What it is |
 | --- | --- |
 | `@chiselkit/brain` ([src/index.ts](src/index.ts)) | The portable core. No Node, Cloudflare, Sheet or native imports. |
 | `@chiselkit/brain/node` ([src/node.ts](src/node.ts)) | `openNodeBrain`, which stores each document in its own SQLite file using Node 24's built-in `node:sqlite`. One owning process per directory; always await `close()`. |
 | `@chiselkit/brain/cloudflare` ([src/cloudflare.ts](src/cloudflare.ts)) | `BrainObject` and `BrainService` for Cloudflare Durable Objects, one object per document, reached over a private service binding. |
+| `@chiselkit/brain/conformance` ([src/conformance.ts](src/conformance.ts)) | `assertEditParity`, the Node test helper a kit runs to show that direct and Brain-hosted edits agree. |
 
 The Sheet adapter lives in [sheet/](sheet/): [sheet/kit.ts](sheet/kit.ts) runs the Sheet WASM engine on its own, and [sheet/backend.ts](sheet/backend.ts) and [sheet/index.ts](sheet/index.ts) host it behind Brain.
 
@@ -42,18 +43,19 @@ Each of these is covered by the local test suite. Several tests run the same sce
 
 - **Safe retries.** A repeated request ID returns the stored receipt. Reusing an ID with a different body is refused with `RequestMismatch`, and `baseTx` refuses an edit made against a stale version with `Conflict`.
 - **History.** Read any past version with `read(ctx, { at })`, list changes with `changesSince`, see who edited last with `lastEdited`, go back with `revertTo`, or copy a document at a past version with `fork`. `destroy` deletes a document permanently.
+- **Compact history.** Receipts, change sets and (for JSON kits) journal rows of 1 KiB or more are stored gzip-compressed, a change set that already sits inside its receipt is stored as a reference to it, and change sets older than the `changesSince` window are deleted. On a 10,000-cell grid with every cell rewritten per edit, a kit store grew 133 KB per edit instead of 1.05 MB, and hosted Sheet with 10,000 dependent formulas 213 KB instead of 1.50 MB (details in [SPEC.md](SPEC.md#proof-status)).
 - **Recovery.** Brain takes a snapshot every 64 transactions. On a cold start it replays the journal tail and checks the result against the stored digest before answering.
 - **Jobs.** Long work such as a video render goes through one host-supplied `JobExecutor`. Brain records each job before it starts, tracks progress, cancels on request, and `resumeJob` picks up a job interrupted by a crash.
 - **Sheet.** The same spreadsheet edit gives the same values, changes and undo data run directly or through Brain. For example, changing A1 from 3 to 8 recalculates `=A1*2` in B1 from 6 to 16 both ways.
 
 ## What it does not do
 
-- **It is not published.** The package is marked private at version `0.0.1`. There is no npm release; kits that use Brain pin an exact commit of this repository and link it as a local package. It exports TypeScript source, not compiled JavaScript.
+- **It is not published.** The package is marked private at version `0.0.1`, so `npm publish` refuses it. Kits install a tarball made with `npm pack` (see [Use Brain from a kit](#use-brain-from-a-kit)); they no longer need a git checkout of this repository.
 - **It has only been run locally.** No cloud deployment, live infrastructure or billing has been exercised. The Sheet backend runs in `workerd`, not natively in Node.
 - **Jobs are not exactly-once outside Brain.** Brain gives each job a stable key and records it durably before it runs, but a crash after a render finishes and before Brain records the output can run the render again. Executors should deduplicate on the job `key`. Brain has no scheduler either: the host keeps the job ticket and calls `resumeJob` after a restart.
 - **It does not sign anyone in.** The host authenticates people and issues fresh caller contexts; an actor label is not authorization.
 - **It does not check your document's content.** Domain state and edits are opaque JSON and may hold any string, including URLs and paths. Only job fields are screened for paths, URLs and inline bytes. Validate checkpoints and edits at the kit or host boundary.
-- **Storage is forward-only.** Do not roll a writer back over data written by a newer build. For example, in a local check the `cba904e` build, from before domain state could hold URLs, reopened a newer store holding one, answered `head()`, and refused `read`. Test upgrades on copies and keep the prior data. Details are in [RELEASES.md](RELEASES.md#head-json-v1).
+- **Storage is forward-only.** Do not roll a writer back over data written by a newer build. For example, in a local check the `cba904e` build, from before domain state could hold URLs, reopened a newer store holding one, answered `head()`, and refused `read`. Test upgrades on copies and keep the prior data. Details are in [RELEASES.md](RELEASES.md#head-json-v1). Likewise, builds before compressed history cannot read a store once it holds a compressed row ([RELEASES.md](RELEASES.md#compressed-history-and-packed-package)).
 - **JSON and Sheet stores are different formats** and are not interchangeable.
 
 ### Size limits
@@ -67,7 +69,8 @@ These are conservative guards in [src/common.ts](src/common.ts) (`LIMITS`), not 
 | A job payload | 1 MiB (`maxRequestBytes`) |
 | Snapshot interval | every 64 transactions |
 | Stored part size | 4,000,000 bytes |
-| `changesSince` window | 1,000 transactions or 10,000 items |
+| `changesSince` window | 1,000 transactions or 10,000 items; older change sets are deleted |
+| Compression | receipts, change sets and JSON journal rows of 1,024 bytes or more, when gzip makes them smaller |
 | Caller context age | issued up to 30 s ago or 5 s ahead |
 
 The default JSON backend restores and checkpoints the whole state on every edit, so it suits small documents best.
@@ -130,6 +133,21 @@ await brain.close();
 
 For a fuller host example with a render job, see [Video integration in SPEC.md](SPEC.md#video-integration).
 
+### Use Brain from a kit
+
+`npm pack` builds compiled JavaScript and type declarations into `lib/` and writes a tarball holding only `lib/`, the documents and the licences: no tests, Sheet adapter, scripts or TypeScript source.
+
+```bash
+npm ci --no-audit --no-fund
+npm pack --pack-destination ../.pins     # writes ../.pins/chiselkit-brain-0.0.1.tgz
+cd ../my-kit
+npm install --save-dev ../.pins/chiselkit-brain-0.0.1.tgz
+```
+
+The kit's lockfile then records the tarball path and its `sha512` integrity, which is the pin; check the tarball in beside the kit or rebuild it from the commit you trust. Brain has no runtime dependencies, so the install works offline. Type declarations for `@chiselkit/brain/cloudflare` refer to `@cloudflare/workers-types`, an optional peer dependency needed only if you import that entry point. Keep the kit itself free of Brain imports and check that it is assignable to `Kit` in the host or test code, as [tests/package.test.ts](tests/package.test.ts) does: it packs Brain, installs the tarball into an empty folder with no git, type-checks a sample kit and host against the packed declarations, runs `assertEditParity`, a retry after restart and `changesSince` on Node, bundles the core for the browser with no Node or Cloudflare imports, and serves the packed `BrainObject` in `workerd`.
+
+Inside this repository, `npm test` runs Node with the `chiselkit-source` export condition so tests use `src/` without a build. Linking a checkout directory instead of a tarball needs `npm run build` first.
+
 ### Building the Sheet engine
 
 `npm run typecheck` and the Sheet tests need generated files that are not committed: `sheet/engine.wasm`, `build/contract.ts` and `dist/`. The WASM is built from [ChiselKit Sheet](https://github.com/IntentionalitySoftware/chiselkit-sheet), which is public, at the tag `milestone-12-verified` (commit `ecb707b55a4cb451250d88df5a05d2fd9da8ac9c`). Tested with rustc 1.100.1, Binaryen 134 (`wasm-opt`), `shasum` and Python 3.13.11.
@@ -181,7 +199,7 @@ Brain was renamed from an earlier name, Head. The rename changed package and Typ
 
 - [SPEC.md](SPEC.md): the `Brain` interface, `BrainMethod` names and `BrainOptions` host settings, the [kit contract](SPEC.md#optional-brain), [boundaries](SPEC.md#boundaries), [job rules](SPEC.md#video-integration), [what has been proved and where](SPEC.md#proof-status), and the [exact TypeScript surface](SPEC.md#exact-portable-surface).
 - [RELEASES.md](RELEASES.md): compatibility, rollback and upgrade notes for each change.
-- [tests/conformance.ts](tests/conformance.ts): a parity check other kits can copy to show that direct and Brain-hosted edits agree.
+- [src/conformance.ts](src/conformance.ts) (`@chiselkit/brain/conformance`): a parity check other kits run to show that direct and Brain-hosted edits agree.
 
 ## Licence and attribution
 

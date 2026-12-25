@@ -5,16 +5,58 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "exports": {
-    ".": "./src/index.ts",
-    "./node": "./src/node.ts",
-    "./cloudflare": "./src/cloudflare.ts"
+  "engines": {
+    "node": ">=24"
   },
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "chiselkit-source": "./src/index.ts",
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./node": {
+      "chiselkit-source": "./src/node.ts",
+      "types": "./lib/node.d.ts",
+      "default": "./lib/node.js"
+    },
+    "./cloudflare": {
+      "chiselkit-source": "./src/cloudflare.ts",
+      "types": "./lib/cloudflare.d.ts",
+      "default": "./lib/cloudflare.js"
+    },
+    "./conformance": {
+      "chiselkit-source": "./src/conformance.ts",
+      "types": "./lib/conformance.d.ts",
+      "default": "./lib/conformance.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "LICENSE",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    "NOTICE",
+    "README.md",
+    "RELEASES.md",
+    "SPEC.md"
+  ],
   "scripts": {
-    "test": "node --test tests/*.test.ts",
-    "test:sheet": "npm run sheet && node --test tests/sheet.ts",
+    "build": "node -e \"require('node:fs').rmSync('lib',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "NODE_OPTIONS=--conditions=chiselkit-source node --test tests/*.test.ts",
+    "test:sheet": "npm run sheet && NODE_OPTIONS=--conditions=chiselkit-source node --test tests/sheet.ts",
     "typecheck": "tsc -p .",
     "sheet": "node scripts/build-sheet.mjs"
+  },
+  "peerDependencies": {
+    "@cloudflare/workers-types": ">=4"
+  },
+  "peerDependenciesMeta": {
+    "@cloudflare/workers-types": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261209.1",

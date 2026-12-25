@@ -1,5 +1,5 @@
-import { LIMITS, chunks, decoder, fail, join, ok, Refusal, requireValid, utf8 } from "./common.ts";
-import type { Pin, Sql, StatefulBackendAdapter, StorageAdapter } from "./ports.ts";
+import { LIMITS, chunks, compress, compressFromBytes, decoder, fail, inflate, join, ok, Refusal, requireValid, utf8 } from "./common.ts";
+import type { Pin, Sql, SqlValue, StatefulBackendAdapter, StorageAdapter } from "./ports.ts";
 import type { Outcome } from "./types.ts";
 
 type Meta = { organization: string; canvas: string; workbook: string; format: string; digest: string; value: string };
@@ -14,15 +14,28 @@ type Commit = Row & {
   items: number;
   snapshot?: Uint8Array;
 };
+type Stored = string | ArrayBuffer;
+
+const receiptReference = 0x00;
+const replayBatch = 32;
+async function stored(text: string, packing: boolean): Promise<Stored> {
+  const packed = packing ? await compress(text) : undefined;
+  return packed ? (packed.buffer as ArrayBuffer) : text;
+}
+function stringOf(value: SqlValue): Promise<string> {
+  return typeof value === "string" ? Promise.resolve(value) : inflate(new Uint8Array(value as ArrayBuffer));
+}
 
 export class Journal<S> {
   readonly storage: StorageAdapter;
   readonly sql: Sql;
   readonly backend: StatefulBackendAdapter<S>;
-  constructor(storage: StorageAdapter, backend: StatefulBackendAdapter<S>) {
+  readonly compressDeltas: boolean;
+  constructor(storage: StorageAdapter, backend: StatefulBackendAdapter<S>, { compressDeltas = false } = {}) {
     this.storage = storage;
     this.sql = storage.sql;
     this.backend = backend;
+    this.compressDeltas = compressDeltas;
   }
 
   has(name: string) {
@@ -65,21 +78,22 @@ export class Journal<S> {
     this.sql.exec("DELETE FROM identity");
     this.sql.exec("INSERT INTO identity(engine,tx,value_digest) VALUES (?,?,?)", this.backend.version, seq, digest);
   }
-  private insert(seq: number, row: Row) {
+  private insert(seq: number, row: Row, delta: Stored) {
     this.schema();
     this.sql.exec(
       "INSERT INTO journal(seq,delta,actor,clock_ms) VALUES (?,?,?,?)",
       seq,
-      row.delta,
+      delta,
       JSON.stringify(row.actor),
       row.clock,
     );
     this.identify(seq, row.digest);
     row.index?.();
   }
-  load(pin: Pin, format: string, fingerprint: string, value: string, row: Row) {
+  async load(pin: Pin, format: string, fingerprint: string, value: string, row: Row) {
+    const delta = await stored(row.delta, this.compressDeltas);
     return this.persist(() => {
-      this.insert(1, row);
+      this.insert(1, row, delta);
       this.sql.exec(
         "INSERT INTO meta(organization,canvas,workbook,format,digest,value) VALUES (?,?,?,?,?,?)",
         pin.organization,
@@ -95,30 +109,38 @@ export class Journal<S> {
         );
     });
   }
-  append(row: Commit) {
+  async append(row: Commit) {
     const { seq, rid, fingerprint, result, changes, items, snapshot } = row;
+    const [delta, packed] = await Promise.all([stored(row.delta, this.compressDeltas), compress(result)]);
+    const bytes = packed ?? utf8.encode(result);
+    const split = bytes.length > LIMITS.partBytes;
+    const receipt: Stored = split ? "" : packed ? (packed.buffer as ArrayBuffer) : result;
+    const at = changes.length >= compressFromBytes ? result.indexOf(changes) : -1;
+    const retained =
+      at >= 0
+        ? Uint8Array.of(receiptReference, ...utf8.encode(at + ":" + changes.length))
+        : ((await compress(changes)) ?? utf8.encode(changes));
     return this.persist(() => {
-      this.insert(seq, row);
+      this.insert(seq, row, delta);
       if (row.file)
         chunks(row.file).forEach((part, i) =>
           this.sql.exec("INSERT INTO journal_files(seq,part,bytes) VALUES (?,?,?)", seq, i, part),
         );
-      const bytes = utf8.encode(result);
-      const split = bytes.length > LIMITS.partBytes;
       this.sql.exec(
         "INSERT INTO receipts(request_id,tx,edits,result) VALUES (?,?,?,?)",
         rid,
         seq,
         fingerprint,
-        split ? "" : result,
+        receipt,
       );
       if (split)
         chunks(bytes).forEach((part, i) =>
           this.sql.exec("INSERT INTO receipt_parts(request_id,part,bytes) VALUES (?,?,?)", rid, i, part),
         );
-      chunks(utf8.encode(changes)).forEach((part, i) =>
+      chunks(retained).forEach((part, i) =>
         this.sql.exec("INSERT INTO changes(seq,part,cells,data) VALUES (?,?,?,?)", seq, i, items, part),
       );
+      this.sql.exec("DELETE FROM changes WHERE seq<=?", seq - LIMITS.maxChangesSinceTx);
       if (snapshot) {
         const parts = chunks(snapshot);
         this.sql.exec("DELETE FROM snapshot_parts");
@@ -134,18 +156,32 @@ export class Journal<S> {
       }
     });
   }
-  receipt(rid: number) {
+  async receipt(rid: number) {
     if (!this.has("receipts")) return;
     const [row] = this.sql
       .exec<{
         tx: number;
         edits: string;
-        result: string;
+        result: SqlValue;
       }>("SELECT tx,edits,result FROM receipts WHERE request_id=?", rid)
       .toArray();
-    if (row?.result === "")
-      row.result = decoder.decode(this.parts("SELECT bytes FROM receipt_parts WHERE request_id=? ORDER BY part", rid));
-    return row;
+    if (!row) return;
+    const result =
+      row.result === ""
+        ? await inflate(this.parts("SELECT bytes FROM receipt_parts WHERE request_id=? ORDER BY part", rid))
+        : await stringOf(row.result);
+    return { tx: row.tx, edits: row.edits, result };
+  }
+  private async retained(seq: number) {
+    const bytes = this.parts("SELECT data AS bytes FROM changes WHERE seq=? ORDER BY part", seq);
+    if (bytes[0] !== receiptReference) return inflate(bytes);
+    const [at, length] = decoder.decode(bytes.subarray(1)).split(":").map(Number);
+    const [owner] = this.sql
+      .exec<{ request_id: number }>("SELECT request_id FROM receipts WHERE tx=?", seq)
+      .toArray();
+    requireValid(owner, "EngineMismatch");
+    const receipt = await this.receipt(owner.request_id);
+    return receipt!.result.slice(at, at + length);
   }
   private parts(sql: string, ...keys: number[]) {
     return join(
@@ -155,7 +191,7 @@ export class Journal<S> {
         .map((r) => r.bytes),
     );
   }
-  changesSince(since: number, head: number): Outcome<unknown> {
+  async changesSince(since: number, head: number): Promise<Outcome<unknown>> {
     if (since > head) return fail("InvalidRequest");
     const missing = (reason: string) => fail("ChangesUnavailable", { headTx: String(head), reason });
     if (head - since > LIMITS.maxChangesSinceTx) return missing("gap");
@@ -173,16 +209,16 @@ export class Journal<S> {
     const changes = [];
     let size = 0;
     for (const row of rows) {
-      const bytes = this.parts("SELECT data AS bytes FROM changes WHERE seq=? ORDER BY part", row.seq);
-      if ((size += bytes.length) > LIMITS.maxResultBytes) return missing("size");
-      changes.push(JSON.parse(decoder.decode(bytes)));
+      const text = await this.retained(row.seq);
+      if ((size += utf8.encode(text).length) > LIMITS.maxResultBytes) return missing("size");
+      changes.push(JSON.parse(text));
     }
     const value = { tx: String(head), changes };
     return utf8.encode(JSON.stringify(value)).length > LIMITS.maxResultBytes ? missing("size") : ok(value);
   }
   async restore(last: number, lazy: boolean) {
     const { backend, sql } = this;
-    const base = JSON.parse(sql.exec<{ delta: string }>("SELECT delta FROM journal WHERE seq=1").one().delta);
+    const base = JSON.parse(await stringOf(sql.exec<{ delta: SqlValue }>("SELECT delta FROM journal WHERE seq=1").one().delta));
     const parts = sql.exec<{ bytes: ArrayBuffer }>("SELECT bytes FROM base_parts ORDER BY part").toArray();
     const file = parts.length ? join(parts.map((p) => p.bytes)) : undefined;
     const open = (checkpoint?: string) => backend.restore(base, file, checkpoint, lazy);
@@ -201,7 +237,7 @@ export class Journal<S> {
         .toArray();
       if (parts.length === snap.parts) {
         try {
-          session = open(decoder.decode(join(parts.map((p) => p.bytes))));
+          session = open(await inflate(join(parts.map((p) => p.bytes))));
           if ((await backend.digest(session)) !== snap.value_digest) throw new Error("snapshot mismatch");
           from = snap.tx;
         } catch {
@@ -221,25 +257,30 @@ export class Journal<S> {
           : [],
       );
       let seq = from;
-      for (const row of sql.exec<{ seq: number; delta: string }>(
-        "SELECT seq,delta FROM journal WHERE seq>? AND seq<=? ORDER BY seq",
-        from,
-        last,
-      )) {
-        requireValid(row.seq === ++seq, "EngineMismatch");
-        backend.replay(
-          session,
-          row.delta,
-          lazy,
-          files.has(seq) ? this.parts("SELECT bytes FROM journal_files WHERE seq=? ORDER BY part", seq) : undefined,
-        );
-      }
+      for (let batch; (batch = this.tail(seq, last)).length > 0; )
+        for (const row of batch) {
+          requireValid(row.seq === ++seq, "EngineMismatch");
+          backend.replay(
+            session,
+            await stringOf(row.delta),
+            lazy,
+            files.has(seq) ? this.parts("SELECT bytes FROM journal_files WHERE seq=? ORDER BY part", seq) : undefined,
+          );
+        }
       requireValid(seq === last, "EngineMismatch");
       return { session, snapshotTx: from > 1 ? from : 0 };
     } catch (e) {
       backend.close(session);
       throw e;
     }
+  }
+  private tail(after: number, last: number) {
+    return this.sql
+      .exec<{
+        seq: number;
+        delta: SqlValue;
+      }>("SELECT seq,delta FROM journal WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?", after, last, replayBatch)
+      .toArray();
   }
   async recover(migrate: boolean, lazy = false): Promise<{ session: S; snapshotTx: number; head: number }> {
     const id = this.identity();

@@ -24,11 +24,17 @@ const config :W.Config = (
   ]
 );`;
 
-export async function bundleWorker(dir: string, contents: string, unique: string) {
+export async function bundleWorker(
+  dir: string,
+  contents: string,
+  unique: string,
+  { resolveDir = process.cwd(), conditions = ["chiselkit-source"] } = {},
+) {
   await build({
-    stdin: { resolveDir: process.cwd(), contents },
+    stdin: { resolveDir, contents },
     bundle: true,
     platform: "browser",
+    conditions,
     format: "esm",
     external: ["cloudflare:workers"],
     outfile: join(dir, "brain.mjs"),

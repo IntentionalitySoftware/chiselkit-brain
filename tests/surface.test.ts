@@ -90,6 +90,7 @@ test("every RPC-reachable Brain and Sheet class exposes exactly its allow-list o
     stdin: { resolveDir: process.cwd(), contents: entry(process.cwd()), loader: "ts" },
     bundle: true,
     platform: "browser",
+    conditions: ["chiselkit-source"],
     format: "esm",
     external: ["cloudflare:workers", "./engine.wasm"],
     define: { RELEASE: JSON.stringify("chiselkit-sheet-0.2.0") },

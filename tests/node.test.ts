@@ -155,12 +155,24 @@ test("a process exit during execution leaves a resumable durable claim and stabl
   });
 });
 
+function noise(length: number, seed: number) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let x = seed >>> 0 || 1;
+  let out = "";
+  for (let i = 0; i < length; i++) {
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    out += alphabet[(x >>> 0) & 63];
+  }
+  return out;
+}
 test("multi-part receipts survive restart without reapplying the write", async (t) => {
   const directory = temp(t);
   const ctx = context();
   let h = openNodeBrain({ directory });
-  const content = "A".repeat(2_050_000);
-  const edit = { requestId: 1, edits: ["B".repeat(2_050_000)] };
+  const content = noise(3_000_000, 1);
+  const edit = { requestId: 1, edits: [noise(3_000_000, 2)] };
   unwrap(await h.create(ctx, { state: content }));
   const first = unwrap(await h.apply(ctx, edit));
   await h.close();
