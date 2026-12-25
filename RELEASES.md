@@ -1,5 +1,13 @@
 # ChiselKit Brain local releases
 
+## Compressed history and packed package
+
+Storage: receipts, change sets and JSON-runtime journal rows of 1,024 bytes or more are written gzip-compressed when that is smaller (the Sheet adapter's journal rows stay plain text), change sets found verbatim in their receipt are stored as a reference to it, and change sets older than the 1,000-transaction `changesSince` window are deleted on each write (rules in [SPEC.md](SPEC.md#boundaries)). Tables, columns, digests, fingerprints, `head()`, `headTx`, engine identity and every reply are unchanged, so no migration flag is needed: stores written by earlier builds reopen with the same receipts, changes and history (`tests/storage.test.ts` checks a store written at `805908b`), and their old change sets are pruned on the next write. Rollback is forward-only: an earlier build cannot read a compressed row or a change reference: in a local check `805908b` reopened such a store, answered `head()`, and refused `read`, the retry and `changesSince` with `EngineUnavailable` without reapplying anything. Keep a copy of the data before upgrading a writer. A store that only ever held rows under 1,024 bytes keeps the earlier format and still opens at `805908b`. Deleted change sets do not come back after a rollback, but they were already outside every `changesSince` window. SQLite reuses freed pages; it does not shrink the file without `VACUUM`.
+
+Package: `npm pack` now builds `lib/` (JavaScript and declarations) and ships only `lib/`, the documents and the licences; the exports resolve to `lib/` unless the `chiselkit-source` condition is set. The new `@chiselkit/brain/conformance` entry exports `assertEditParity`. Kits that link a checkout directory must run `npm run build` in it first, or install the tarball instead; the TypeScript surface is otherwise unchanged except that `Journal.receipt` and `Journal.changesSince` now return promises and `Journal` takes an optional `{ compressDeltas }`.
+
+## Rename
+
 The Brain rename changes package and TypeScript names only. Reopen the same SQLite directory or Durable Object namespace. Keep the existing class binding for a persisted namespace (a wrapper can re-export `BrainObject` under its configured name). The `head()` RPC, `headTx` conflict field, journal format, and stored engine identity are unchanged. No `migrate` flag is needed for the rename.
 
 ## RPC surface check

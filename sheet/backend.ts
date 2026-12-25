@@ -529,7 +529,7 @@ export class SheetBackend implements StatefulBackendAdapter<Session> {
       case "export":
         return this.serveRead(method, session, tx, input);
       case "changesSince":
-        return this.journal.changesSince(Number(input.tx), this.head - 1) as Outcome;
+        return (await this.journal.changesSince(Number(input.tx), this.head - 1)) as Outcome;
       case "describe": {
         const budget = (input.budget as number | undefined) ?? 4000;
         const p = session.engine.call({ op: "describe", handle: session.handle, budget });
@@ -706,7 +706,7 @@ export class SheetBackend implements StatefulBackendAdapter<Session> {
     const keyed: Record<string, unknown> = { revertTo: input.tx, baseTx: input.baseTx ?? null };
     if (input.diffLimit !== undefined) keyed.diffLimit = input.diffLimit;
     const editsText = JSON.stringify(keyed);
-    const stored = this.journal.receipt(rid);
+    const stored = await this.journal.receipt(rid);
     if (stored) {
       if (stored.edits !== editsText) return fail("RequestMismatch");
       return { ok: true, value: JSON.parse(stored.result) };
@@ -746,7 +746,7 @@ export class SheetBackend implements StatefulBackendAdapter<Session> {
       baseTx: input.baseTx ?? null,
       diffLimit: input.diffLimit ?? null,
     });
-    const stored = this.journal.receipt(rid);
+    const stored = await this.journal.receipt(rid);
     if (stored) {
       if (stored.edits !== editsText) return fail("RequestMismatch");
       return { ok: true, value: JSON.parse(stored.result) };
@@ -914,7 +914,7 @@ export class SheetBackend implements StatefulBackendAdapter<Session> {
       cellOnly && input.baseTx === undefined && input.diffLimit === undefined
         ? JSON.stringify(entries)
         : JSON.stringify(keyed);
-    const stored = this.journal.receipt(rid);
+    const stored = await this.journal.receipt(rid);
     if (stored) {
       if (stored.edits !== editsText) return fail("RequestMismatch");
       this.trace("Reuse", rid, stored.tx);

@@ -1,7 +1,7 @@
 import type { Failure, Outcome, CallerContext } from "./types.ts";
 
-export const utf8 = new TextEncoder();
-export const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+export const utf8: { encode(input: string): Uint8Array } = new TextEncoder();
+export const decoder: { decode(input: Uint8Array): string } = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 export const LIMITS = {
   maxRequestBytes: 1_048_576,
   maxDeltaBytes: 4_194_304,
@@ -105,6 +105,23 @@ export function chunks(bytes: Uint8Array): ArrayBuffer[] {
   for (let start = 0; start < bytes.length || parts.length === 0; start += LIMITS.partBytes)
     parts.push(bytes.slice(start, start + LIMITS.partBytes).buffer);
   return parts;
+}
+async function through(bytes: Uint8Array, stream: TransformStream<Uint8Array, Uint8Array>) {
+  const piped = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(stream);
+  return new Uint8Array(await new Response(piped).arrayBuffer());
+}
+export const compressFromBytes = 1024;
+export async function compress(text: string): Promise<Uint8Array | undefined> {
+  const bytes = utf8.encode(text);
+  if (bytes.length < compressFromBytes) return undefined;
+  const packed = await through(bytes, new CompressionStream("gzip"));
+  return packed.length < bytes.length ? packed : undefined;
+}
+export function gzipped(bytes: Uint8Array) {
+  return bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+}
+export async function inflate(bytes: Uint8Array): Promise<string> {
+  return decoder.decode(gzipped(bytes) ? await through(bytes, new DecompressionStream("gzip")) : bytes);
 }
 export function join(parts: ArrayBuffer[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));

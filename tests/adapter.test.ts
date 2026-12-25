@@ -167,6 +167,7 @@ test("private workerd BrainService agrees with Node on adapter hooks and reopens
     },
     bundle: true,
     platform: "browser",
+    conditions: ["chiselkit-source"],
     format: "esm",
     external: ["cloudflare:workers"],
     outfile: join(dir, "brain.mjs"),
